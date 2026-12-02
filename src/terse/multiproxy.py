@@ -80,6 +80,8 @@ from . import lossy as lossy_mod
 from . import policy as policy_mod
 from ._secure_io import mkdir_restricted, write_restricted
 from .proxy import (
+    DISCOVER_METHOD,
+    DISCOVER_REFUSED_MESSAGE,
     NONOBJECT_PARAMS_MESSAGE,
     PRIMER_ALWAYS,
     PRIMER_HEAD,
@@ -1113,6 +1115,14 @@ class Router:
 
     def _dispatch_client(self, msg: dict, line: str) -> None:
         method, mid = msg.get("method"), msg.get("id")
+
+        if method == DISCOVER_METHOD:
+            # Answered here, never forwarded (#600, see proxy.DISCOVER_METHOD). Before
+            # this it went to peer 0 alone, so that one peer decided the session's era
+            # and the client would have read only its capabilities and instructions.
+            if mid is not None:
+                self._write_error(mid, -32601, DISCOVER_REFUSED_MESSAGE)
+            return
 
         if method == "tools/call":
             self._route_call(msg)
