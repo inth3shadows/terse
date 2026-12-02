@@ -13,7 +13,16 @@ fails that pull request until the section has moved.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+- `terse proxy` and the router answer MCP 2026-07-28's `server/discover` with -32601
+  themselves instead of forwarding it (#600). Claude Code sends that probe before
+  `initialize` on 409 of the 418 connections in the wire log since 2026-10-20, and falls
+  back to `initialize` on an error. The router forwarded it to peer 0 only and the single
+  proxy to its server, so a downstream that answered it (any Python `mcp` 2.x server)
+  moved the session to the new protocol, where terse's format primer, carried in
+  `initialize.instructions`, is never sent. Known limit: a downstream that speaks ONLY
+  2026-07-28 rejects the `initialize` terse then forwards, so it cannot be proxied until
+  terse supports that revision.
 
 ## [0.51.0] - 2026-11-17
 

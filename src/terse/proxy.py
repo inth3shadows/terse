@@ -2484,6 +2484,36 @@ def nonobject_params_reply(line: str) -> str | None:
     return "" if mid is None else error_line(mid, -32602, NONOBJECT_PARAMS_MESSAGE)
 
 
+# MCP 2026-07-28 replaces the `initialize` handshake with `server/discover` (#600). A
+# client that speaks both (Claude Code since at least 2.1.334) sends `server/discover`
+# first and falls back to `initialize` on an error. terse speaks only the `initialize`
+# era: its primer rides `initialize.instructions` and its per-session resets fire on
+# `initialize`. Forwarding the probe let the downstream decide the era, so a server that
+# answered it (any Python `mcp` 2.x server does) moved the session to the new protocol
+# with no primer. Both proxies therefore answer it themselves, never forwarding it.
+DISCOVER_METHOD = "server/discover"
+DISCOVER_REFUSED_MESSAGE = ("Method not found: server/discover (terse proxies MCP "
+                            "2025-11-25 and earlier; see terse #600)")
+
+
+def discover_refused_reply(line: str) -> str | None:
+    """None when `line` is not a `server/discover` message (forward it as usual).
+    Otherwise the -32601 reply to write back, or "" for an id-less one, which is
+    dropped. Either way the line is not forwarded."""
+    # Every line passes through here, so parse only when the method could be present:
+    # the name is in the raw text unless a JSON escape spells it (`\/` or `\u....`).
+    if "discover" not in line and "\\u" not in line:
+        return None
+    try:
+        msg = json.loads(line)
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(msg, dict) or msg.get("method") != DISCOVER_METHOD:
+        return None
+    mid = msg.get("id")
+    return "" if mid is None else error_line(mid, -32601, DISCOVER_REFUSED_MESSAGE)
+
+
 def _encodable(text: str) -> bool:
     """False for a str holding a lone surrogate (or a surrogateescape'd byte), which a
     strict UTF-8 stream cannot write."""
@@ -2987,7 +3017,10 @@ def run_proxy(
                 # nothing when nothing was dropped: it returns a legible miss and swallows.
                 # A named call with non-object params is answered -32602 here, as the
                 # router does, and never forwarded (#514).
+                # `server/discover` is answered -32601 here, as the router does (#600).
                 rejected = nonobject_params_reply(line)
+                if rejected is None:
+                    rejected = discover_refused_reply(line)
                 if rejected is not None:
                     if rejected:
                         record = (wire.stage("client_out", rejected, status="synthesized",
