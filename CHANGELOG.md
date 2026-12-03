@@ -32,9 +32,10 @@ fails that pull request until the section has moved.
   (no second `initialize` reaches the servers), so after a slow cold start the servers keep
   no client capabilities and protocol 2025-11-25 for that session. A client that opens
   with `initialize` is served exactly as before. Known limits: a server that speaks ONLY
-  2026-07-28 still cannot be proxied, and in the single proxy a new-protocol request
-  holding a number past double range is forwarded with its envelope keys (a strict server
-  refuses that request).
+  2026-07-28 still cannot be proxied; a new-protocol request holding a number past double
+  range is forwarded with its envelope keys by either proxy (a strict server refuses that
+  request); if the servers' `initialize` fails after the client already fell back, the
+  client's `initialize` gets that error rather than a retry.
 
 ## [0.51.1] - 2026-12-02
 

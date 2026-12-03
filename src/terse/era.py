@@ -19,7 +19,11 @@ ledger all run through the one `initialize` path they already use:
   `notifications/initialized` is dropped. This holds whether the reply lands before or
   after the client's `initialize` is read. The servers keep what terse told them: no
   client capabilities and protocol 2025-11-25, whatever the `initialize` asked for. If
-  the servers' reply was an error, the `initialize` is forwarded as a fresh attempt.
+  the servers' reply is an error, it answers whichever request the client is waiting
+  on: the discover (the client then falls back, and that `initialize` is forwarded as a
+  fresh attempt) or, when the client already fell back, its `initialize`. Once the
+  client sends a request on the new protocol, it has taken the discover answer, and a
+  later `initialize` is forwarded as its own re-handshake.
 - In a modern session, the request-envelope keys (`io.modelcontextprotocol/`
   protocolVersion, clientCapabilities, clientInfo) are stripped from each request's
   `params._meta`: a Python `mcp` 2.x server whose connection began with `initialize`
@@ -159,6 +163,12 @@ class ClientEra:
             mid = msg.get("id")
             reply = None if mid is None else _error(mid, -32601, LISTEN_REFUSED_MESSAGE)
             return reply, []
+        if self._fallback_open and self._answer is not None:
+            with self._lock:
+                # The client took the discover answer, so a later `initialize` is its own
+                # re-handshake, not a fallback, and is forwarded as before.
+                if self._answer is not None:
+                    self._fallback_open = False
         stripped = _strip_meta(msg)
         return None, (None if stripped is None else [stripped])
 
@@ -179,9 +189,13 @@ class ClientEra:
             self._init_reply = None
         params = msg.get("params")
         meta = params.get("_meta") if isinstance(params, dict) else None
-        info = meta.get(META_PREFIX + "clientInfo") if isinstance(meta, dict) else None
-        if not (isinstance(info, dict) and isinstance(info.get("name"), str)
-                and isinstance(info.get("version"), str)):
+        raw = meta.get(META_PREFIX + "clientInfo") if isinstance(meta, dict) else None
+        # Only the string fields: anything else in it could fail to serialize (a number
+        # past double range), and the discover must never go downstream raw.
+        info = ({k: v for k, v in raw.items()
+                 if k in ("name", "version", "title") and isinstance(v, str)}
+                if isinstance(raw, dict) else {})
+        if "name" not in info or "version" not in info:
             info = _DEFAULT_CLIENT_INFO
         init = {"jsonrpc": "2.0", "id": mid, "method": "initialize",
                 "params": {"protocolVersion": LEGACY_VERSION, "capabilities": {},

@@ -548,3 +548,93 @@ def test_r2_4_router_dispatches_an_inf_message_as_it_came():
         router.close_senders()
     lines = t0.out.getvalue().splitlines()
     assert raw in lines and not any("Infinity" in ln for ln in lines)
+
+
+# --- #603 review round 3 ---
+
+def test_r3_2_client_info_keeps_only_its_string_fields():
+    meta = {**META, "io.modelcontextprotocol/clientInfo":
+            {"name": "c", "version": "1", "title": "C", "n": 1e400, "icons": [1]}}
+    _, (init, _) = ClientEra().on_client({**DISCOVER, "params": {"_meta": meta}})
+    assert init["params"]["clientInfo"] == {"name": "c", "version": "1", "title": "C"}
+    json.dumps(init, allow_nan=False)            # always serializable
+
+
+def test_r3_3_after_a_modern_request_a_later_initialize_is_forwarded():
+    era = _answered_era()
+    era.on_client({"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+                   "params": {"_meta": META}})
+    assert era.on_client({"jsonrpc": "2.0", "id": 9, "method": "initialize"}) == (None, None)
+
+
+def test_r3_7_a_server_request_does_not_hold_up_results_behind_a_slow_http_post():
+    # #603 review R2-2: the answer to a server's request used to be written on the thread
+    # that reads the server, behind `down_lock`, which the client pump holds for a whole
+    # HTTP round trip; a fast result then waited for an unrelated slow call.
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            method, mid = msg.get("method"), msg.get("id")
+            if mid is None or method is None:
+                self.send_response(202)
+                self.end_headers()
+                return
+            ctype = "application/json"
+            if method == "initialize":
+                body = _line({"jsonrpc": "2.0", "id": mid, "result": INIT_RESULT})
+            elif msg["params"]["name"] == "fast":
+                ctype = "text/event-stream"
+                body = "".join("data: " + _line(m) + "\n\n" for m in (
+                    {"jsonrpc": "2.0", "id": "srv-1", "method": "ping"},
+                    {"jsonrpc": "2.0", "id": mid, "result": {"content": [
+                        {"type": "text", "text": "fast"}]}}))
+            else:
+                time.sleep(2)
+                body = _line({"jsonrpc": "2.0", "id": mid, "result": {"content": [
+                    {"type": "text", "text": "slow"}]}})
+            data = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    arrived = {}
+    start = time.monotonic()
+
+    class Out(io.StringIO):
+        def write(self, s):
+            for ln in s.splitlines():
+                if ln.strip():
+                    arrived.setdefault(json.loads(ln).get("id"), time.monotonic() - start)
+            return super().write(s)
+
+    cout = Out()
+
+    class In:
+        def __iter__(self):
+            yield _line(DISCOVER) + "\n"
+            while "server-discover-probe-1" not in arrived:
+                time.sleep(0.01)
+            # fast first: its stream carries a server `ping` whose answer, on the old
+            # code, waited for `down_lock` while the client pump was inside slow's POST.
+            for i, name in ((1, "fast"), (2, "slow")):
+                yield _line({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                             "params": {"name": name, "arguments": {}, "_meta": META}}) + "\n"
+            while 2 not in arrived and time.monotonic() - start < 10:
+                time.sleep(0.01)
+
+    try:
+        assert run_proxy([f"http://127.0.0.1:{srv.server_port}/mcp"], POL, stdin=In(),
+                         stdout=cout, stats_log=None) == 0
+    finally:
+        srv.shutdown()
+    assert arrived[1] < arrived[2] - 1.0, arrived       # fast did not wait for slow

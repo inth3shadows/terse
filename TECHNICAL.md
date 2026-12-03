@@ -694,10 +694,13 @@ by the next patch (PyPI versions cannot be re-uploaded).
   answer, then falls back to `initialize` on the same connection; that first
   `initialize` is answered from the handshake terse already started, never forwarded, so
   after a slow cold start the servers keep no client capabilities and protocol
-  2025-11-25. If the downstream `initialize` fails, the error goes back as the
-  discover's answer and the client's fallback `initialize` is forwarded as a fresh
-  attempt. A server that speaks ONLY 2026-07-28 still cannot be proxied (it rejects the
-  `initialize` terse sends).
+  2025-11-25. If the downstream `initialize` fails, the error answers whichever request
+  the client is waiting on: its discover (it then falls back, and that `initialize` is
+  forwarded as a fresh attempt) or, if it already fell back, its `initialize`. A
+  new-protocol request holding a number past double range cannot be re-serialized
+  without its envelope keys, so either proxy forwards it as it came and a strict server
+  refuses it. A server that speaks ONLY 2026-07-28 still cannot be proxied (it rejects
+  the `initialize` terse sends).
   **Measured (`terse fluency`):** the "Claude Haiku 4.5" figure previously quoted here
   (96–100% paired, ~38% token saving, jointly attributed alongside Gemini 2.5 Flash and
   a DeepSeek alias-resolution figure of 83% bare / 100% with primer) predates the fix
