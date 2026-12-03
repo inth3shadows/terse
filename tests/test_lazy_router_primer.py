@@ -915,6 +915,47 @@ def test_a_typed_reading_client_is_released_with_the_latch_armed():
     assert a.transform_response(raw) == raw
 
 
+def test_a_released_result_leaves_no_diff_base_and_records_the_suppression():
+    """#605 review: the released text block is discarded by the client, so (N1) a later
+    same-tool text result must not be a diff against it, and (N2) the declined primer is
+    written down as on a standalone proxy, so `primer_liability` does not bill a primer
+    that never went out."""
+    primers: list = []
+    latch = PrimerLatch()
+    a = Interceptor(POL, server_name="p0", lazy_primer=False, shared_primer=latch,
+                    stats_primer=lambda c, t, att=True, r=None: primers.append(att))
+    latch.set_text(union_primer([(POL, "p0")], structured_wrap=True))
+    a.client_name = "claude-code"
+    a.diff = True
+    _call(a, 1)
+    a.transform_response(_typed_result(1))
+    assert latch.pending()
+    assert primers == [False]                                       # suppression row
+    _call(a, 2)
+    text_only = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {
+        "content": [{"type": "text", "text": json.dumps({**_typed(), "extra": 1})}]}})
+    out = json.loads(a.transform_response(text_only))["result"]
+    assert "__terse_diff__" not in json.dumps(out)
+
+
+def test_the_typed_read_tag_follows_the_released_cases_only():
+    """#605 review (N3): only an object typed field on a non-error result is read instead of
+    the text; a null typed field or an error must not be tagged `typed_read`."""
+    for typed, is_error, expect in (({"rows": [1]}, False, True), (None, False, False),
+                                    ([{"id": 1}], False, False), ({"rows": [1]}, True, False)):
+        calls: list = []
+        a = Interceptor(POL, stats=lambda *args, _c=calls, **kw: _c.append(kw))
+        a.client_name = "claude-code"
+        _call(a, 1)
+        rows = [{"id": i, "status": "active"} for i in range(12)]
+        res = {"content": [{"type": "text", "text": json.dumps(rows)}],
+               "structuredContent": typed}
+        if is_error:
+            res["isError"] = True
+        a.transform_response(json.dumps({"jsonrpc": "2.0", "id": 1, "result": res}))
+        assert calls and calls[0].get("typed_read", False) is expect, (typed, is_error)
+
+
 def test_replace_mode_keeps_the_hold():
     latch = PrimerLatch()
     pol = Policy(rules=[Rule("gh.*", TIERS, structured="replace")])

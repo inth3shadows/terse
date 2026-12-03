@@ -2383,6 +2383,9 @@ def primer_liability(scan_rows: list[dict[str, Any]], agg: dict[str, Any],
                 primer_labels = [rlbl]
                 # A LAZY router's primer also explains the #463 typed wrapper (an eager one
                 # never sent that sentence), so re-estimate with it for what was really sent.
+                # Estimated with TODAY's code: since #605 a default-"auto" policy no longer
+                # includes the typed-wrapper sentence, so a session recorded before that,
+                # which did send it, is estimated one sentence short.
                 try:
                     pol = load_policy(pol_path) if pol_path else default_policy()
                     tokens = count_cl100k(union_primer([(pol, p) for p in peers],

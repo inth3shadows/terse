@@ -224,8 +224,9 @@ TERSE_PRIMER = (PRIMER_HEAD + PRIMER_TABLE + PRIMER_DICT + PRIMER_EMBEDDED + PRI
 OFFLOAD_CLIENTS = frozenset({"claude-code"})
 # Clients measured to put `structuredContent` in the model's context and discard the text
 # block beside it: claude-code on 2.1.218 (`scripts/probe/structured_content/`) and again
-# on 2.1.336 behind terse on MCP 2026-07-28 (#605: terse compressed the text block and the
-# model received the plain typed rows). Keyed on `clientInfo.name` like the two above.
+# on 2.1.336 behind terse on MCP 2026-07-28 (the #605 fix's repro, run on 2.1.336 while the
+# issue was measured on 2.1.335: terse compressed the text block and the model received
+# the plain typed rows). Keyed on `clientInfo.name` like the two above.
 # Distinct from `STRUCTURED_SAFE_CLIENTS`: reading the typed field says nothing about
 # whether the client VALIDATES it, which is what decides compressing it. Used for the
 # ledger's context basis (`typed_read`) and to release the router's primer hold (#605).
@@ -1018,23 +1019,29 @@ class Interceptor:
             # a saving the model did not receive.
             hold_all = (self._structured_hold and isinstance(result, dict)
                         and "structuredContent" in result)
+            # #605: the model reads this result's typed field and the client discards its
+            # text block unread. Only for a client measured to do so, an object typed field
+            # and a non-error result -- the same cases `_can_wrap_primer` admits. One
+            # predicate for the hold release, the diff bases and the ledger tag below, so the
+            # three can never disagree about which block the model saw.
+            text_discarded = (not error_result and isinstance(result, dict)
+                              and self.client_name in TYPED_READING_CLIENTS
+                              and isinstance(result.get("structuredContent"), dict))
             # #605: the hold protects a client that would READ the text block, or a typed
             # field rewritten with no legend. A client that reads the typed field instead,
             # with that field left untouched, is neither: the model gets the server's own
-            # object, and the compressed text block is discarded unread. So compress the text
-            # as usual and leave the latch armed (the text attach below never fires on a
-            # typed result). Without this, every all-typed session (kb.*) on Claude Code ran
-            # uncompressed once `auto` stopped resolving to "compress" for it, which is what
-            # #463's wrap had relied on. Errors and a non-object typed field keep the hold, as
-            # `_can_wrap_primer` does for them.
-            if (hold_all and not error_result and isinstance(result, dict)
-                    and self.client_name in TYPED_READING_CLIENTS
-                    and isinstance(result.get("structuredContent"), dict)
+            # object. So compress the text as usual and leave the latch armed (the text
+            # attach below never fires on a typed result). Without this, every all-typed
+            # session (kb.*) on Claude Code ran uncompressed once `auto` stopped resolving
+            # to "compress" for it, which is what #463's wrap had relied on.
+            released = False
+            if (hold_all and text_discarded
                     and policy_mod.structured_mode_for_client(
                         self.policy.select(tool, self.server_name).structured,
                         self.client_name) == "leave"):
                 hold_all = False
                 self._structured_hold = False
+                released = True
             # #463: the hold alone never releases for a session whose every tool returns
             # `structuredContent` (every kb.* tool), so such a session never compressed.
             # When this result's typed field WOULD be compressed for the connected client,
@@ -1187,6 +1194,17 @@ class Interceptor:
             structured_raw, structured_out, rewrote_structured = self._compress_structured(
                 result, tool, force_lossless=error_result)
             changed = changed or rewrote_structured
+            if text_discarded and self.diff:
+                # #605 review: the client discards this text block, so no later diff may use
+                # it as a base -- the model never saw it. Dropped AFTER the text was encoded,
+                # since encoding is what set the base; same six maps as the hold and the
+                # mirror drop.
+                self.last.pop(tool, None)
+                self.last_args.pop(tool, None)
+                self.last_joined.pop(tool, None)
+                self.since_keyframe.pop(tool, None)
+                self.last_text.pop(tool, None)
+                self.since_text_keyframe.pop(tool, None)
 
             if tentative:
                 # #463: claim the primer only if terse actually put a wire form on this
@@ -1376,7 +1394,7 @@ class Interceptor:
             # Under a router, `_claim_suppression` always declines (#212): a structured
             # result is held whole while the primer is owed, so none is ever declined.
             suppressed_owed = (structured_present and wire_form_emitted
-                               and self._claim_suppression())
+                               and self._claim_suppression(released=released))
             if suppressed_owed:
                 # The SUPPRESSION, written down rather than left to be inferred (#286,
                 # #317-redesign). This branch is the one #286 is about: the result carries a
@@ -1500,7 +1518,8 @@ class Interceptor:
                             structured=structured_raw, structured_out=structured_out,
                             force_passthrough=hold_all,
                             offload_at=offload_limit(self.client_name),
-                            drops=result_drops or None),
+                            drops=result_drops or None,
+                            typed_read=text_discarded),
                 ))
 
             if not changed:
@@ -2352,11 +2371,14 @@ class Interceptor:
                    and isinstance(b.get("text"), str) and wire_needs_primer(b["text"])
                    for b in content)
 
-    def _claim_suppression(self) -> bool:
-        if self._shared_primer is not None:
-            # Never under a router (#212): while its primer is owed, a result carrying
+    def _claim_suppression(self, released: bool = False) -> bool:
+        if self._shared_primer is not None and not released:
+            # Under a router (#212), while its primer is owed, a result carrying
             # `structuredContent` is either held whole (`hold_all`) or carries the primer in
-            # its typed field (#463), so no primer is ever declined -- nothing to record.
+            # its typed field (#463), so no primer is declined -- nothing to record. The
+            # exception is a result RELEASED for a typed-reading client (#605): it carries a
+            # wire form in a text block the client discards, so the primer was declined
+            # exactly as on a standalone proxy, and the row says so.
             return False
         if self._primer_suppressed_logged:
             return False
@@ -2411,7 +2433,8 @@ class Interceptor:
                     structured_out: str | None = None,
                     force_passthrough: bool = False,
                     offload_at: int | None = None,
-                    drops: dict[str, int] | None = None) -> None:
+                    drops: dict[str, int] | None = None,
+                    typed_read: bool = False) -> None:
         """Hand the stats callback one
         (tool, raw, emitted, passthrough, diff_reason, structured, structured_out) per
         emitted block, for the payload-free savings ledger (stats.py). Same fail-open
@@ -2438,10 +2461,12 @@ class Interceptor:
         each rule's retrieve rate. Per-RESULT like `structured`, so it rides the first pair
         only, and is passed only when set, for the same writer-compatibility reason.
 
-        `typed_read` (#605) marks a row whose result carried a typed field and whose client
-        is in `TYPED_READING_CLIENTS`: the model read that field, not the text block, so
-        `stats.context_tokens` counts the field alone even when terse left it untouched.
-        First pair only, passed only when set, like `drops`."""
+        `typed_read` (#605) marks a result whose text block the client discarded
+        (`text_discarded` in `transform_response`: a `TYPED_READING_CLIENTS` client, an
+        object typed field, not an error). The model read that field, so
+        `stats.context_tokens` counts it alone even when terse left it untouched. First pair
+        only, passed to the writer as a keyword only when set, like `drops`: a custom
+        `stats` callable must accept `offload`, `drops` and `typed_read` keywords."""
         stats = self.stats
         if stats is None:
             return
@@ -2467,8 +2492,7 @@ class Interceptor:
                     extra["offload"] = offload
                 if drops and index == 0:
                     extra["drops"] = drops
-                if (index == 0 and structured is not None
-                        and self.client_name in TYPED_READING_CLIENTS):
+                if typed_read and index == 0:
                     extra["typed_read"] = True
                 stats(*args, **extra)
             except Exception as exc:  # noqa: BLE001 — stats is never load-bearing

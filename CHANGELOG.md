@@ -26,6 +26,8 @@ fails that pull request until the section has moved.
   and the #463 fix only released them when `auto` compressed the typed field. Claude Code
   reads the typed field and discards the text block, so its results are now released: the
   text block is compressed, the typed field goes out untouched, and the primer stays owed.
+  The declined primer is recorded as on a standalone proxy, and a text block Claude Code
+  discards is never used as a diff base for a later result.
 - `terse stats` no longer overstates savings on Claude Code results that carry a typed field
   (#605). Such ledger rows are tagged `typed_read`, and their context saving counts the
   typed field alone, as it did while `auto` compressed that field.
