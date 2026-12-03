@@ -378,6 +378,9 @@ off by default because it failed rung 4 at the measured hit rate.
   release on one measurement, and a listed client that started validating would fail
   *loudly* (tool calls error visibly), with `"leave"` as a one-line override. The client
   version is logged under `--debug` so such a regression is diagnosable from a log.
+  That happened in #605: Claude Code 2.1.335, served on MCP 2026-07-28 since v0.52.0,
+  rejects the compressed field against the `outputSchema`, so `claude-code` was removed
+  and the list is now empty. `"auto"` therefore resolves to `"leave"` for every client.
   Codec only, no diff: diffing the typed field needs its own per-tool base and keyframe
   accounting, and is deliberately left unbuilt rather than half-built.
 - **`structured: "replace"` (#128 option 2)** compresses the typed field *and deletes the

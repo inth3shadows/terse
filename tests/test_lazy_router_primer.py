@@ -88,8 +88,8 @@ def test_structured_content_is_held_raw_until_the_router_primer_has_attached():
     So while the shared primer is owed, the typed field goes out RAW — never an envelope the
     model has no legend for — and no suppression is recorded, since none was owed.
 
-    #463: under `"compress"` (claude-code's `auto`) the held result now carries the primer
-    in its typed field instead; the hold this pins remains for `"replace"`."""
+    #463: under `"compress"` the held result now carries the primer in its typed field
+    instead; the hold this pins remains for `"replace"`."""
     emitted: list = []
     latch = PrimerLatch()
     pol = Policy(rules=[Rule("gh.*", TIERS, structured="replace")])
@@ -380,7 +380,7 @@ def test_a_contested_peer_does_not_make_a_lazy_routers_primer_unknowable(tmp_pat
 
 
 def _stats_sink(rows):
-    return lambda tool, raw, emitted, passthrough, reason, st, so: rows.append(
+    return lambda tool, raw, emitted, passthrough, reason, st, so, **_kw: rows.append(
         {"raw": raw, "emitted": emitted, "passthrough": passthrough, "reason": reason,
          "structured": st, "structured_out": so})
 
@@ -389,8 +389,8 @@ def test_a_held_result_passes_through_WHOLE_and_is_ledgered_as_passthrough():
     """Review round 2: holding only the typed field left a text-reading client (Cursor:
     `auto` resolves to `leave`) reading a terse text block no primer explained, and the
     ledger credited a context saving the model never received. The whole result is held,
-    and the row says so. (#463: claude-code no longer holds -- it carries the primer in the
-    typed field; see the #463 tests below.)"""
+    and the row says so. (#605: claude-code, which reads the typed field and not the text,
+    is released instead; see `test_a_typed_reading_client_is_released_with_the_latch_armed`.)"""
     for client in (None, "cursor"):
         rows: list = []
         latch = PrimerLatch()
@@ -817,7 +817,15 @@ def _typed_result(mid):
     return _result(mid, text=json.dumps(typed), structured=typed)
 
 
-def _wrap_peers(n=1, client="claude-code", emitted=None, stats_rows=None, latch=None):
+@pytest.fixture
+def listed_client(monkeypatch):
+    """The #463 wrap needs a client whose `auto` resolves to "compress". None is listed
+    since #605 (claude-code validates on 2026-07-28), so a hypothetical one stands in."""
+    import terse.policy as policy_mod
+    monkeypatch.setattr(policy_mod, "STRUCTURED_SAFE_CLIENTS", frozenset({"listed-client"}))
+
+
+def _wrap_peers(n=1, client="listed-client", emitted=None, stats_rows=None, latch=None):
     latch = latch if latch is not None else PrimerLatch()
     peers = [Interceptor(POL, server_name=f"p{i}", lazy_primer=False, shared_primer=latch,
                          stats=_stats_sink(stats_rows) if stats_rows is not None else None,
@@ -834,6 +842,7 @@ def _primer_blocks(res):
     return sum(PRIMER_HEAD in b.get("text", "") for b in res["content"])
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_a_structured_only_session_compresses_with_the_primer_in_the_typed_field():
     latch, (a,) = _wrap_peers()
     _call(a, 1)
@@ -856,6 +865,7 @@ def test_a_structured_only_session_compresses_with_the_primer_in_the_typed_field
     assert "__terse_primer__" not in json.dumps(second)
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_the_union_primer_explains_the_wrapper_only_when_it_can_occur():
     assert "__terse_primer__" in union_primer([(POL, "p0")], structured_wrap=True)
     assert "__terse_primer__" not in union_primer([(POL, "p0")])
@@ -873,6 +883,79 @@ def test_an_unknown_client_keeps_the_hold():
         assert latch.pending(), client
 
 
+def test_a_typed_reading_client_is_released_with_the_latch_armed():
+    """#605: claude-code's `auto` is "leave", and it reads the typed field, not the text.
+    Holding its typed results raw meant an all-typed session (kb.*) never compressed. The
+    text block is compressed, the typed field goes out untouched, no primer rides along,
+    and the ledger row is tagged `typed_read` so the context basis counts the field."""
+    calls: list = []
+
+    def sink(*args, **kw):
+        calls.append((args, kw))
+    latch = PrimerLatch()
+    a = Interceptor(POL, server_name="p0", lazy_primer=False, shared_primer=latch,
+                    stats=sink)
+    latch.set_text(union_primer([(POL, "p0")], structured_wrap=True))
+    a.client_name = "claude-code"
+    _call(a, 1)
+    out = json.loads(a.transform_response(_typed_result(1)))["result"]
+    assert out["structuredContent"] == _typed()                     # byte-identical
+    assert "__terse_" in out["content"][0]["text"]                  # text compressed
+    assert _primer_blocks(out) == 0
+    assert latch.pending()                                          # not spent unseen
+    (args, kw), = calls
+    assert args[3] is False and args[4] != "primer_hold"            # not passthrough
+    assert kw.get("typed_read") is True
+    # An error result keeps the hold, as it does for the #463 wrap.
+    typed = _typed()
+    raw = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {
+        "content": [{"type": "text", "text": json.dumps(typed)}],
+        "structuredContent": typed, "isError": True}})
+    _call(a, 2)
+    assert a.transform_response(raw) == raw
+
+
+def test_a_released_result_leaves_no_diff_base_and_records_the_suppression():
+    """#605 review: the released text block is discarded by the client, so (N1) a later
+    same-tool text result must not be a diff against it, and (N2) the declined primer is
+    written down as on a standalone proxy, so `primer_liability` does not bill a primer
+    that never went out."""
+    primers: list = []
+    latch = PrimerLatch()
+    a = Interceptor(POL, server_name="p0", lazy_primer=False, shared_primer=latch,
+                    stats_primer=lambda c, t, att=True, r=None: primers.append(att))
+    latch.set_text(union_primer([(POL, "p0")], structured_wrap=True))
+    a.client_name = "claude-code"
+    a.diff = True
+    _call(a, 1)
+    a.transform_response(_typed_result(1))
+    assert latch.pending()
+    assert primers == [False]                                       # suppression row
+    _call(a, 2)
+    text_only = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {
+        "content": [{"type": "text", "text": json.dumps({**_typed(), "extra": 1})}]}})
+    out = json.loads(a.transform_response(text_only))["result"]
+    assert "__terse_diff__" not in json.dumps(out)
+
+
+def test_the_typed_read_tag_follows_the_released_cases_only():
+    """#605 review (N3): only an object typed field on a non-error result is read instead of
+    the text; a null typed field or an error must not be tagged `typed_read`."""
+    for typed, is_error, expect in (({"rows": [1]}, False, True), (None, False, False),
+                                    ([{"id": 1}], False, False), ({"rows": [1]}, True, False)):
+        calls: list = []
+        a = Interceptor(POL, stats=lambda *args, _c=calls, **kw: _c.append(kw))
+        a.client_name = "claude-code"
+        _call(a, 1)
+        rows = [{"id": i, "status": "active"} for i in range(12)]
+        res = {"content": [{"type": "text", "text": json.dumps(rows)}],
+               "structuredContent": typed}
+        if is_error:
+            res["isError"] = True
+        a.transform_response(json.dumps({"jsonrpc": "2.0", "id": 1, "result": res}))
+        assert calls and calls[0].get("typed_read", False) is expect, (typed, is_error)
+
+
 def test_replace_mode_keeps_the_hold():
     latch = PrimerLatch()
     pol = Policy(rules=[Rule("gh.*", TIERS, structured="replace")])
@@ -885,6 +968,7 @@ def test_replace_mode_keeps_the_hold():
     assert latch.pending()
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_two_structured_peers_racing_wrap_exactly_one_primer():
     emitted: list = []
     latch, peers = _wrap_peers(n=2, emitted=emitted, latch=_RacingLatch(""))
@@ -908,6 +992,7 @@ def test_two_structured_peers_racing_wrap_exactly_one_primer():
     assert emitted == [("once/session", len(latch.text), True)]
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_a_wrapped_result_books_one_primer_row_and_the_wrapper_on_the_emitted_side():
     emitted: list = []
     rows: list = []
@@ -928,6 +1013,7 @@ def test_a_wrapped_result_books_one_primer_row_and_the_wrapper_on_the_emitted_si
     assert row["structured"] == json.dumps(_typed(), separators=(",", ":"))
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_the_diff_base_after_a_wrapped_result_is_the_raw_value():
     latch, (a,) = _wrap_peers()
     a.diff = True
@@ -943,6 +1029,7 @@ _DIFF_MAPS = ("last", "last_args", "last_joined", "since_keyframe", "last_text",
               "since_text_keyframe")
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_an_incompressible_structured_result_does_not_spend_the_primer():
     """M1: the primer is claimed only once a wire form exists. `{"ok":1}` carries none, so
     the line goes out byte-identical, held, and the next compressible result is wrapped."""
@@ -966,6 +1053,7 @@ def test_an_incompressible_structured_result_does_not_spend_the_primer():
     assert "__terse_primer__" in out["structuredContent"]
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_an_error_result_with_structured_content_is_held_not_wrapped():
     """L1: the error path is unchanged -- held whole, primer still owed."""
     latch, (a,) = _wrap_peers()
@@ -978,6 +1066,7 @@ def test_an_error_result_with_structured_content_is_held_not_wrapped():
     assert latch.pending()
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_a_non_object_typed_field_is_held_not_wrapped():
     """L2: wrapping null or a list would change the field's JSON type."""
     rows = [{"id": i, "status": "active"} for i in range(12)]
@@ -991,6 +1080,7 @@ def test_a_non_object_typed_field_is_held_not_wrapped():
         assert latch.pending(), typed
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_a_reinitialize_rearms_the_wrap():
     latch, (a, b) = _wrap_peers(n=2)
     _call(a, 1)
@@ -998,19 +1088,21 @@ def test_a_reinitialize_rearms_the_wrap():
         a.transform_response(_typed_result(1)))["result"]["structuredContent"]
     for p in (a, b):
         p.note_request(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "initialize",
-                                   "params": {"clientInfo": {"name": "claude-code"}}}))
+                                   "params": {"clientInfo": {"name": "listed-client"}}}))
     assert latch.pending()
     _call(b, 2)
     again = json.loads(b.transform_response(_typed_result(2)))["result"]
     assert again["structuredContent"]["__terse_primer__"] == latch.text
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_the_wrapper_sentence_says_the_payload_is_itself_encoded():
     """L4: P is not literal JSON; it is read by the same rules as any other result."""
     assert "itself read by the rules above" in union_primer([(POL, "p0")],
                                                             structured_wrap=True)
 
 
+@pytest.mark.usefixtures("listed_client")
 def test_a_lazy_routers_estimate_is_the_primer_it_actually_sends(tmp_path):
     """L3: the lazy router's primer carries the wrapper sentence, so its estimate must."""
     from terse.policy import load_policy

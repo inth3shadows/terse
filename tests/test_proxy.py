@@ -2066,12 +2066,21 @@ def _auto_run(client: str | None):
     return out["result"]["structuredContent"]
 
 
-def test_structured_auto_compresses_for_a_measured_safe_client():
+def test_structured_auto_compresses_for_a_measured_safe_client(monkeypatch):
     # The default is "auto": with no `structured` key in the policy at all, a client
-    # measured not to validate the typed field gets it compressed (#128).
-    sc = _auto_run("claude-code")
+    # measured not to validate the typed field gets it compressed (#128). No real client
+    # is listed since #605, so a hypothetical one stands in.
+    import terse.policy as policy_mod
+    monkeypatch.setattr(policy_mod, "STRUCTURED_SAFE_CLIENTS", frozenset({"listed-client"}))
+    sc = _auto_run("listed-client")
     assert transforms.decompress(json.dumps(sc)) == _SC_PAYLOAD      # still lossless
     assert len(json.dumps(sc)) < len(json.dumps(_SC_PAYLOAD))
+
+
+def test_structured_auto_leaves_claude_codes_typed_field_byte_identical():
+    # #605: with no `structured` key, Claude Code's handshake must not get the typed field
+    # rewritten -- 2.1.335 rejects the envelope against the tool's `outputSchema`.
+    assert _auto_run("claude-code") == _SC_PAYLOAD
 
 
 def test_structured_auto_fails_closed_for_unknown_and_absent_clients():
@@ -2223,11 +2232,13 @@ def test_structured_replace_tells_the_audit_trace_it_changed_the_result():
     assert seen[0]["blocks"][0]["raw"] == json.dumps(_SC_PAYLOAD)
 
 
-def test_structured_auto_never_resolves_to_replace():
+def test_structured_auto_never_resolves_to_replace(monkeypatch):
     # "auto" tops out at "compress". Dropping a block is the first mode that removes
     # information from the wire, and no client is defaulted into it.
+    import terse.policy as policy_mod
+    monkeypatch.setattr(policy_mod, "STRUCTURED_SAFE_CLIENTS", frozenset({"listed-client"}))
     inter = Interceptor(Policy(rules=[Rule("gh.*", ("minify", "tabularize", "dictionary"))]))
-    inter.note_request(_init_req_for("claude-code"))
+    inter.note_request(_init_req_for("listed-client"))
     inter.note_request('{"jsonrpc":"2.0","id":1,"method":"tools/call",'
                        '"params":{"name":"gh.items"}}')
     out = json.loads(inter.transform_response(_structured_result_msg(1, _SC_PAYLOAD)))

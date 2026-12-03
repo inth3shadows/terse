@@ -13,6 +13,29 @@ fails that pull request until the section has moved.
 
 ## [Unreleased]
 
+### Fixed
+- Tools that declare an `outputSchema` no longer fail in Claude Code behind terse (#605).
+  Since v0.52.0 Claude Code 2.1.335 checks `structuredContent` against the schema, and the
+  default `"structured": "auto"` still compressed that field for `claude-code`, so the call
+  errored with "Structured content does not match the tool's output schema". `auto` now
+  leaves the typed field alone for every client. The text block is still compressed. An
+  explicit `"structured": "compress"` still compresses it, and fails the same way on a
+  client that checks the schema.
+- Behind the router, a Claude Code session whose tools all return `structuredContent` (kb)
+  compresses again (#605). The router held such results raw until the primer could attach,
+  and the #463 fix only released them when `auto` compressed the typed field. Claude Code
+  reads the typed field and discards the text block, so its results are now released: the
+  text block is compressed, the typed field goes out untouched, and the primer stays owed.
+  The declined primer is recorded as on a standalone proxy, and a text block Claude Code
+  discards is never used as a diff base for a later result.
+- `terse stats` no longer overstates savings on Claude Code results that carry a typed field
+  (#605). Such ledger rows are tagged `typed_read`, and their context saving counts the
+  typed field alone, as it did while `auto` compressed that field.
+- The router primer no longer explains a typed-field wrapper that `auto` can no longer
+  produce (#605). The sentence appears only when a rule sets `"compress"` or `"replace"`.
+
+## [0.52.0] - 2026-12-03
+
 ### Added
 - `terse proxy` and the router serve clients on MCP 2026-07-28 (#600). Claude Code opens
   every connection with `server/discover`; terse now answers it with a discover result

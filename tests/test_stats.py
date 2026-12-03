@@ -459,14 +459,39 @@ def test_context_basis_is_the_typed_field_alone_when_one_rode_along():
 
 
 def test_an_untouched_typed_field_stays_on_the_wire_basis():
-    # Review of #420: `"leave"` (every client but claude-code under `"auto"`) records the typed
-    # field untouched, and those clients may read the TEXT block. Zeroing their saving made
-    # `saved_per_block` read `never` and the verdict UNWRAP a server paying for itself.
+    # Review of #420: `"leave"` (every client under `"auto"` since #605) records the typed
+    # field untouched, and an unlisted client may read the TEXT block. Zeroing its saving
+    # made `saved_per_block` read `never` and the verdict UNWRAP a server paying for itself.
     dup = json.dumps({"rows": [{"id": i} for i in range(20)]}, separators=(",", ":"))
     rec = build_record("s", "records", RAW, "{}", False, None, dup, dup)
     assert rec["structured_tokens"] == rec["structured_out_tokens"] > 0
     assert stats_mod.context_tokens(rec, rec["raw_tokens"], rec["out_tokens"]) == (
         rec["raw_tokens"], rec["out_tokens"])
+
+
+def test_an_untouched_typed_field_read_by_the_client_saves_nothing_in_context():
+    # #605: claude-code reads the typed field and discards the text block. With `auto` no
+    # longer compressing that field, its row is untouched but tagged `typed_read`, and the
+    # context basis is the field alone: no saving, rather than the discarded text's.
+    dup = json.dumps({"rows": [{"id": i} for i in range(20)]}, separators=(",", ":"))
+    rec = build_record("s", "records", RAW, "{}", False, None, dup, dup)
+    rec["typed_read"] = True
+    s = rec["structured_tokens"]
+    assert stats_mod.context_tokens(rec, rec["raw_tokens"], rec["out_tokens"]) == (s, s)
+    # Only a literal True counts.
+    rec["typed_read"] = "yes"
+    assert stats_mod.context_tokens(rec, rec["raw_tokens"], rec["out_tokens"]) == (
+        rec["raw_tokens"], rec["out_tokens"])
+
+
+def test_the_stats_writer_records_typed_read_only_when_set(tmp_path):
+    log = tmp_path / "stats.jsonl"
+    writer = stats_mod.build_stats_writer(log, "s")
+    dup = json.dumps({"rows": [{"id": 1}]})
+    writer("t", RAW, "{}", False, None, dup, dup, typed_read=True)
+    writer("t", RAW, "{}", False, None, dup, dup)
+    first, second = (json.loads(line) for line in log.read_text().splitlines())
+    assert first["typed_read"] is True and "typed_read" not in second
 
 
 def test_the_report_prints_both_bases_only_when_they_differ():

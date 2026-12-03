@@ -743,6 +743,9 @@ change, because the client had already discarded that block. Worth recording as 
 result — the duplicate is a *wire* cost on this client, not a context one, so the
 2,596-char mirror shows up in the ledger's `raw_chars` and never in a token bill. A client
 that forwarded both fields would be the one that benefits, and none has been measured.
+These numbers are from Claude Code 2.1.218. Claude Code 2.1.335 behind terse v0.52.0 or
+later rejects a compressed typed field against the tool's `outputSchema`, so neither mode is
+usable there and `"auto"` no longer selects `"compress"` for it (#605).
 
 ### The headline: the codec is narrow, the diff tier is broad — and opt-in since #170
 

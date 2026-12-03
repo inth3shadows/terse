@@ -255,7 +255,7 @@ def test_router_auto_sends_a_flat_typed_result_compressed_and_unwrapped():
     """#463's tentative wrap: a wire form `auto` sends unexplained is released compressed
     rather than reverted to the raw hold -- no primer is owed for it."""
     rows: list = []
-    pol = Policy(rules=[Rule("gh.*", TIERS, structured="auto")])
+    pol = Policy(rules=[Rule("gh.*", TIERS, structured="compress")])
     latch, (a, _b) = _router("auto", rows, pol)
     a.client_name = "claude-code"
     structured = {"rows": [{"id": i, "status": "awaiting-triage-from-maintainer"}
