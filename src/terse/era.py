@@ -19,9 +19,9 @@ ledger all run through the one `initialize` path they already use:
   `notifications/initialized` is dropped. This holds whether the reply lands before or
   after the client's `initialize` is read. The servers keep what terse told them: no
   client capabilities and protocol 2025-11-25, whatever the `initialize` asked for. If
-  the servers' reply is an error, it answers whichever request the client is waiting
-  on: the discover (the client then falls back, and that `initialize` is forwarded as a
-  fresh attempt) or, when the client already fell back, its `initialize`. Once the
+  the servers' reply is an error, it answers the discover, and the client's fallback
+  `initialize` is forwarded as a fresh attempt; only an `initialize` already adopted
+  while the reply was pending gets the error itself. Once the
   client sends a request on the new protocol, it has taken the discover answer, and a
   later `initialize` is forwarded as its own re-handshake.
 - In a modern session, the request-envelope keys (`io.modelcontextprotocol/`
@@ -163,8 +163,8 @@ class ClientEra:
             mid = msg.get("id")
             reply = None if mid is None else _error(mid, -32601, LISTEN_REFUSED_MESSAGE)
             return reply, []
-        if self._fallback_open and self._answer is not None:
-            with self._lock:
+        if self._fallback_open and self._answer is not None and msg.get("id") is not None:
+            with self._lock:     # a request, not a notification (a cancel of the probe)
                 # The client took the discover answer, so a later `initialize` is its own
                 # re-handshake, not a fallback, and is forwarded as before.
                 if self._answer is not None:
@@ -192,8 +192,7 @@ class ClientEra:
         raw = meta.get(META_PREFIX + "clientInfo") if isinstance(meta, dict) else None
         # Only the string fields: anything else in it could fail to serialize (a number
         # past double range), and the discover must never go downstream raw.
-        info = ({k: v for k, v in raw.items()
-                 if k in ("name", "version", "title") and isinstance(v, str)}
+        info = ({k: v for k, v in raw.items() if isinstance(v, str)}
                 if isinstance(raw, dict) else {})
         if "name" not in info or "version" not in info:
             info = _DEFAULT_CLIENT_INFO

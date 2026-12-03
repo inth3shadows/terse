@@ -694,9 +694,9 @@ by the next patch (PyPI versions cannot be re-uploaded).
   answer, then falls back to `initialize` on the same connection; that first
   `initialize` is answered from the handshake terse already started, never forwarded, so
   after a slow cold start the servers keep no client capabilities and protocol
-  2025-11-25. If the downstream `initialize` fails, the error answers whichever request
-  the client is waiting on: its discover (it then falls back, and that `initialize` is
-  forwarded as a fresh attempt) or, if it already fell back, its `initialize`. A
+  2025-11-25. If the downstream `initialize` fails, the error answers the discover and
+  the client's fallback `initialize` is forwarded as a fresh attempt; only an
+  `initialize` already adopted while the reply was pending gets the error itself. A
   new-protocol request holding a number past double range cannot be re-serialized
   without its envelope keys, so either proxy forwards it as it came and a strict server
   refuses it. A server that speaks ONLY 2026-07-28 still cannot be proxied (it rejects

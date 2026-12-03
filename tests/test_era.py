@@ -554,9 +554,9 @@ def test_r2_4_router_dispatches_an_inf_message_as_it_came():
 
 def test_r3_2_client_info_keeps_only_its_string_fields():
     meta = {**META, "io.modelcontextprotocol/clientInfo":
-            {"name": "c", "version": "1", "title": "C", "n": 1e400, "icons": [1]}}
+            {"name": "c", "version": "1", "websiteUrl": "u", "n": 1e400, "icons": [1]}}
     _, (init, _) = ClientEra().on_client({**DISCOVER, "params": {"_meta": meta}})
-    assert init["params"]["clientInfo"] == {"name": "c", "version": "1", "title": "C"}
+    assert init["params"]["clientInfo"] == {"name": "c", "version": "1", "websiteUrl": "u"}
     json.dumps(init, allow_nan=False)            # always serializable
 
 
@@ -622,7 +622,8 @@ def test_r3_7_a_server_request_does_not_hold_up_results_behind_a_slow_http_post(
     class In:
         def __iter__(self):
             yield _line(DISCOVER) + "\n"
-            while "server-discover-probe-1" not in arrived:
+            while ("server-discover-probe-1" not in arrived
+                   and time.monotonic() - start < 10):
                 time.sleep(0.01)
             # fast first: its stream carries a server `ping` whose answer, on the old
             # code, waited for `down_lock` while the client pump was inside slow's POST.
@@ -638,3 +639,11 @@ def test_r3_7_a_server_request_does_not_hold_up_results_behind_a_slow_http_post(
     finally:
         srv.shutdown()
     assert arrived[1] < arrived[2] - 1.0, arrived       # fast did not wait for slow
+
+
+def test_r4_1_a_notification_between_answer_and_fallback_keeps_the_window_open():
+    era = _answered_era()
+    era.on_client({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                   "params": {"requestId": "server-discover-probe-1", "_meta": META}})
+    reply, forward = era.on_client({"jsonrpc": "2.0", "id": 0, "method": "initialize"})
+    assert forward == [] and json.loads(reply)["id"] == 0      # served, not forwarded
