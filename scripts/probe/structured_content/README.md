@@ -79,6 +79,13 @@ That makes option 1 safe *for this client* — the spec still says clients SHOUL
 so it is not safe in general. Which is precisely the argument for a policy-gated opt-in
 rather than unconditional behavior.
 
+> **Superseded for Claude Code 2.1.335 behind terse ≥ v0.52.0 (#605, 2026-12-03).** With
+> terse serving the client on MCP 2026-07-28 (#603), the `records` call through terse
+> fails: `Structured content does not match the tool's output schema: data must have
+> required property 'rows'`. Same client, v0.51.1 or no terse: it passes. So
+> `claude-code` is no longer in `STRUCTURED_SAFE_CLIENTS`, and `"auto"` leaves the typed
+> field alone. The 2.1.218 results in this file still describe that version.
+
 For scale: the same data compressed by terse was **1,008 chars** against the 2,596 the
 model currently receives — roughly **61%** recoverable on a `structuredContent`-emitting
 tool, against the 0% recovered today.

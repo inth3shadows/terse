@@ -229,15 +229,18 @@ def context_tokens(rec: dict[str, Any], raw_t: int, out_t: int) -> tuple[int, in
     for a row carrying a typed field the model pays for that field ALONE. Over the live
     ledger the wire saving was 1.90x the context saving; the percentage barely moved.
 
-    The ledger does not record the client, so only a row that PROVES a mirror-dropping client
-    moves to the typed-field basis: one whose typed field was REWRITTEN (`structured_out_tokens`
-    differs from `structured_tokens`), which `"auto"` does only for `STRUCTURED_SAFE_CLIENTS`.
-    An UNTOUCHED typed field is ambiguous — claude-code would drop the text, while the
-    `"leave"` clients are exactly the ones that may read it — so it stays on the wire basis.
-    Moving it too was tried in review and is wrong in the direction that matters: it zeroes a
+    A row moves to the typed-field basis when it PROVES a mirror-dropping client: its typed
+    field was REWRITTEN (`structured_out_tokens` differs from `structured_tokens`), or it is
+    tagged `typed_read` (#605), which the proxy sets for a client in
+    `proxy.TYPED_READING_CLIENTS`. The tag is needed because since #605 `"auto"` no longer
+    rewrites claude-code's typed field (`STRUCTURED_SAFE_CLIENTS` is empty), so without it
+    every claude-code typed row would fall back to the wire basis and the 1.90x
+    overstatement would return. An UNTOUCHED, untagged typed field is ambiguous — an
+    unlisted client may read the text block — so it stays on the wire basis. Moving it too
+    was tried in review and is wrong in the direction that matters: it zeroes a
     text-reading client's real saving, and `saved_per_block` then reads `never` and the
-    verdict says UNWRAP for a server that is paying for itself. Over the live ledger those
-    rows carry ~47k of the ~1.3M wire overstatement, so leaving them costs little accuracy.
+    verdict says UNWRAP for a server that is paying for itself. Rows written before the tag
+    existed keep the old rule.
     A row without a typed field is unchanged: there the text block IS the context, and so
     is a pre-split row with no emitted-side count, which could not have been rewritten.
 
@@ -265,7 +268,9 @@ def context_tokens(rec: dict[str, Any], raw_t: int, out_t: int) -> tuple[int, in
     if not isinstance(s_raw, int) or isinstance(s_raw, bool) or s_raw <= 0:
         return raw_t, out_t
     s_out = rec.get("structured_out_tokens")
-    if not isinstance(s_out, int) or isinstance(s_out, bool) or s_out == s_raw:
+    if not isinstance(s_out, int) or isinstance(s_out, bool):
+        return raw_t, out_t
+    if s_out == s_raw and rec.get("typed_read") is not True:
         return raw_t, out_t
     return s_raw, s_out
 
@@ -3306,7 +3311,7 @@ def build_stats_writer(stats_log: str | Path, server: str, router: str | None = 
     def stats(tool: str, raw: str, emitted: str, passthrough: bool,
               diff_reason: str | None = None, structured: str | None = None,
               structured_out: str | None = None, offload: str | None = None,
-              drops: dict[str, int] | None = None) -> None:
+              drops: dict[str, int] | None = None, typed_read: bool = False) -> None:
         rec = build_record(server, tool, raw, emitted, passthrough, diff_reason,
                            structured, structured_out)
         if drops:
@@ -3319,6 +3324,10 @@ def build_stats_writer(stats_log: str | Path, server: str, router: str | None = 
             # offloaded the raw one (`proxy.Interceptor._emit_stats`). Read by
             # `context_tokens`; absent on every row the question did not arise for.
             rec["offload"] = offload
+        if typed_read:
+            # The client read this row's typed field and discarded its text block (#605,
+            # `proxy.TYPED_READING_CLIENTS`). Read by `context_tokens`; absent otherwise.
+            rec["typed_read"] = True
         if router is not None:
             # The stamp (#212): this row was written by a peer of the LAZY router `router`.
             # `primer_liability` reads a router as lazy only if no row it claims is unstamped

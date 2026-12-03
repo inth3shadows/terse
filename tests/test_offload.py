@@ -177,9 +177,13 @@ def _drive_typed(inter: Interceptor, mid: int, rows: int) -> dict:
 def test_the_typed_wrapper_skips_an_offloaded_result_and_wraps_the_next(small_limit):
     # #463's second attach site: a structured-reading client gets the primer inside the
     # typed field. An over-limit one reverts to the raw hold and keeps the latch armed.
+    # Explicit "compress": since #605 `auto` leaves claude-code's typed field alone, and
+    # the offload limit applies only to claude-code.
+    pol = Policy(rules=[Rule("gh.*", ("minify", "tabularize", "dictionary"),
+                             structured="compress")])
     latch = PrimerLatch()
-    peer = Interceptor(POL, server_name="p0", lazy_primer=False, shared_primer=latch)
-    latch.set_text(union_primer([(POL, "p0")], structured_wrap=True))
+    peer = Interceptor(pol, server_name="p0", lazy_primer=False, shared_primer=latch)
+    latch.set_text(union_primer([(pol, "p0")], structured_wrap=True))
     peer.client_name = "claude-code"
     big = _drive_typed(peer, 1, 200)
     assert "__terse_primer__" not in json.dumps(big["structuredContent"])

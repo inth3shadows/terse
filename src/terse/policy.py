@@ -149,6 +149,12 @@ class Rule:
     # #134 default rested on ("terse cannot detect which client it sits behind"), which
     # was simply wrong. Explicit "leave"/"compress" always override the resolution.
     #
+    # Since #605 that list is EMPTY, so "auto" resolves to "leave" for every client,
+    # Claude Code included: Claude Code 2.1.335 behind terse v0.52.0 (MCP 2026-07-28)
+    # rejects a compressed typed field against the tool's `outputSchema` and the call
+    # errors. Explicit "compress" still works for a client that does not validate, and
+    # breaks such tools on one that does.
+    #
     # `"replace"` goes one step further: compress the typed field AND drop the text block
     # that mirrors it. Read the measurement before enabling it, because it is NOT a
     # context saving for the client this was all measured against:
@@ -467,15 +473,18 @@ class Policy:
         """True if some tool on `server` could have its `structuredContent` compressed: a
         reachable rule with tiers whose `structured` is not "leave" (#463). Gates the
         primer's typed-wrapper sentence. Same walk, and the same over-approximation, as
-        `reachable_tiers`: `"auto"` counts, because the client is not known until
-        `initialize`, after the primer is built."""
+        `reachable_tiers`: `"auto"` counts when any client is listed in
+        `STRUCTURED_SAFE_CLIENTS`, because the client is not known until `initialize`,
+        after the primer is built."""
+        # `"auto"` counts only while some client is listed: with `STRUCTURED_SAFE_CLIENTS`
+        # empty (#605) it resolves to "leave" for every client and can never rewrite.
         for r in self.rules:
-            if r.tiers and r.structured != "leave":
+            if r.tiers and _may_rewrite(r.structured):
                 return True
             if server and self._glob_covers_server(r.tool_glob, server):
                 return False
         # The fallback rule `select` returns carries the Rule default, "auto".
-        return bool(self.default_tiers)
+        return bool(self.default_tiers) and _may_rewrite("auto")
 
 
 def default_policy() -> Policy:
@@ -574,7 +583,18 @@ STRUCTURED_REWRITING = frozenset({"compress", "replace"})
 # validating, the failure is LOUD — tool calls error visibly — not silent, and
 # `"structured": "leave"` is a one-line override. The client version is logged under
 # --debug so such a regression is diagnosable from a log rather than a bisect.
-STRUCTURED_SAFE_CLIENTS = frozenset({"claude-code"})
+#
+# `claude-code` REMOVED (#605, verified 2026-12-03 on Claude Code 2.1.335): that is the
+# regression the paragraph above predicted. Behind terse v0.52.0, which serves the client
+# on MCP 2026-07-28 (#603), the `records` probe fails with "Structured content does not
+# match the tool's output schema: data must have required property 'rows'". v0.51.1
+# (the client fell back to `initialize`) and no terse at all both pass with the same
+# client, so the check is tied to the session terse now negotiates; where the client
+# decides that was read from its bundle, not confirmed. Removed outright rather than only
+# for 2026-07-28 sessions: that gate would need the era threaded into every Interceptor,
+# and would help only older Claude Code versions that never send `server/discover`.
+# The set stays, empty, so a client measured safe later is a one-line add.
+STRUCTURED_SAFE_CLIENTS: frozenset[str] = frozenset()
 
 
 def structured_mode_for_client(mode: str, client_name: str | None) -> str:
@@ -586,6 +606,12 @@ def structured_mode_for_client(mode: str, client_name: str | None) -> str:
     if mode != "auto":
         return mode
     return "compress" if client_name in STRUCTURED_SAFE_CLIENTS else "leave"
+
+
+def _may_rewrite(mode: str) -> bool:
+    """Can `mode` rewrite `structuredContent` for SOME client? Read at call time, like
+    `structured_mode_for_client`, so a listed client is picked up."""
+    return mode in STRUCTURED_REWRITING or (mode == "auto" and bool(STRUCTURED_SAFE_CLIENTS))
 
 
 def _coerce_structured(raw: Any, where: str) -> str:

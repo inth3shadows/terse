@@ -222,6 +222,14 @@ TERSE_PRIMER = (PRIMER_HEAD + PRIMER_TABLE + PRIMER_DICT + PRIMER_EMBEDDED + PRI
 # (code.claude.com/docs/en/mcp, "MCP output limits and warnings"). Keyed on
 # `clientInfo.name` like `STRUCTURED_SAFE_CLIENTS`; any other client is assumed to inline.
 OFFLOAD_CLIENTS = frozenset({"claude-code"})
+# Clients measured to put `structuredContent` in the model's context and discard the text
+# block beside it: claude-code on 2.1.218 (`scripts/probe/structured_content/`) and again
+# on 2.1.336 behind terse on MCP 2026-07-28 (#605: terse compressed the text block and the
+# model received the plain typed rows). Keyed on `clientInfo.name` like the two above.
+# Distinct from `STRUCTURED_SAFE_CLIENTS`: reading the typed field says nothing about
+# whether the client VALIDATES it, which is what decides compressing it. Used for the
+# ledger's context basis (`typed_read`) and to release the router's primer hold (#605).
+TYPED_READING_CLIENTS = frozenset({"claude-code"})
 OFFLOAD_DEFAULT_TOKENS = 25_000
 # ...and, independently of the token limit, a result whose text is over this many
 # characters (#496). Measured on the operator's transcripts, Claude Code 2.1.282-2.1.287:
@@ -831,8 +839,8 @@ class Interceptor:
                     self._retrieve_hits.clear()
                 # The client's DECLARED identity, straight off the handshake. This is
                 # what lets `"structured": "auto"` compress the typed `structuredContent`
-                # field only for clients measured not to validate it (#128) — an observed
-                # name, not a heuristic. Absent/malformed leaves it None, which the
+                # field only for clients measured not to validate it (#128; none since
+                # #605) — an observed name, not a heuristic. Absent/malformed leaves it None, which the
                 # resolver treats as "unknown" and therefore "leave".
                 info = params.get("clientInfo")
                 if isinstance(info, dict) and isinstance(info.get("name"), str):
@@ -1010,6 +1018,23 @@ class Interceptor:
             # a saving the model did not receive.
             hold_all = (self._structured_hold and isinstance(result, dict)
                         and "structuredContent" in result)
+            # #605: the hold protects a client that would READ the text block, or a typed
+            # field rewritten with no legend. A client that reads the typed field instead,
+            # with that field left untouched, is neither: the model gets the server's own
+            # object, and the compressed text block is discarded unread. So compress the text
+            # as usual and leave the latch armed (the text attach below never fires on a
+            # typed result). Without this, every all-typed session (kb.*) on Claude Code ran
+            # uncompressed once `auto` stopped resolving to "compress" for it, which is what
+            # #463's wrap had relied on. Errors and a non-object typed field keep the hold, as
+            # `_can_wrap_primer` does for them.
+            if (hold_all and not error_result and isinstance(result, dict)
+                    and self.client_name in TYPED_READING_CLIENTS
+                    and isinstance(result.get("structuredContent"), dict)
+                    and policy_mod.structured_mode_for_client(
+                        self.policy.select(tool, self.server_name).structured,
+                        self.client_name) == "leave"):
+                hold_all = False
+                self._structured_hold = False
             # #463: the hold alone never releases for a session whose every tool returns
             # `structuredContent` (every kb.* tool), so such a session never compressed.
             # When this result's typed field WOULD be compressed for the connected client,
@@ -2273,7 +2298,8 @@ class Interceptor:
 
         Only when that field would be COMPRESSED for the connected client: the rule has
         tiers and its `structured` resolves to exactly "compress" (so `"auto"` only for
-        `STRUCTURED_SAFE_CLIENTS`, measured not to validate the field against its schema).
+        `STRUCTURED_SAFE_CLIENTS`, measured not to validate the field against its schema;
+        empty since #605, so in practice only an explicit `"compress"`).
         "leave" -- every unknown client -- keeps the hold, and so does "replace", whose
         mirror-dropping semantics stay exactly as they were. Resolved directly rather than
         through `_structured_mode`, which reads "leave" while the hold is up.
@@ -2410,7 +2436,12 @@ class Interceptor:
 
         `drops` is `rule path -> spans dropped` for this result (#252), the denominator of
         each rule's retrieve rate. Per-RESULT like `structured`, so it rides the first pair
-        only, and is passed only when set, for the same writer-compatibility reason."""
+        only, and is passed only when set, for the same writer-compatibility reason.
+
+        `typed_read` (#605) marks a row whose result carried a typed field and whose client
+        is in `TYPED_READING_CLIENTS`: the model read that field, not the text block, so
+        `stats.context_tokens` counts the field alone even when terse left it untouched.
+        First pair only, passed only when set, like `drops`."""
         stats = self.stats
         if stats is None:
             return
@@ -2436,6 +2467,9 @@ class Interceptor:
                     extra["offload"] = offload
                 if drops and index == 0:
                     extra["drops"] = drops
+                if (index == 0 and structured is not None
+                        and self.client_name in TYPED_READING_CLIENTS):
+                    extra["typed_read"] = True
                 stats(*args, **extra)
             except Exception as exc:  # noqa: BLE001 — stats is never load-bearing
                 self._warn_sink("stats", shown_tool, exc)

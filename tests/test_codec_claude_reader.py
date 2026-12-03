@@ -136,7 +136,9 @@ def test_a_cli_run_completes_and_primer_reaches_only_the_terse_arm(tmp_path, mon
     policy.write_text(json.dumps({"version": 1, "policies": [
         {"match": {"tool": "kb.*"}, "tiers": ["minify", "tabularize", "dictionary"]}]}))
     expected_primer = union_primer([(load_policy(str(policy)), "kb")], structured_wrap=True)
-    assert expected_primer and "__terse_primer__" in expected_primer
+    # No `structured` key = "auto", which rewrites no client's typed field since #605, so
+    # the router primer carries no typed-wrapper sentence.
+    assert expected_primer and "__terse_primer__" not in expected_primer
     seen: list[list[dict]] = []
 
     def fake_text(alias):

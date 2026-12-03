@@ -844,9 +844,11 @@ def test_a_structured_only_payload_records_the_suppression_via_rewrote_structure
     in `structuredContent` itself (#141) — which is exactly what a `structuredContent`-only
     downstream looks like."""
     rows: list[tuple[str, str, bool]] = []
-    inter = Interceptor(FULL, stats_primer=lambda c, t, a=True: rows.append((c, t, a)))
-    # `structured: auto` decides per CLIENT, so the handshake has to happen or the typed
-    # field is left untouched and this test would silently stop exercising the term.
+    # Explicit "compress": `auto` leaves the typed field alone for every client since #605,
+    # and this test would silently stop exercising the term.
+    pol = Policy(rules=[Rule("gh.*", ("minify", "tabularize", "dictionary"),
+                             structured="compress")])
+    inter = Interceptor(pol, stats_primer=lambda c, t, a=True: rows.append((c, t, a)))
     inter.note_request(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                                    "params": {"clientInfo": {"name": "claude-code"}}}))
     _note_call(inter, 2, "gh.api.items")

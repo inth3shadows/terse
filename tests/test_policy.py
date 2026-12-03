@@ -632,20 +632,48 @@ def test_structured_defaults_to_auto_and_accepts_only_known_literals(tmp_path):
         raise AssertionError(f"load_policy accepted structured={bad!r}")
 
 
-def test_structured_mode_resolves_against_the_declared_client(tmp_path):
-    # "auto" is decided by the client's own `clientInfo.name`, and fails CLOSED: an
-    # unknown client, or none at all, must never get the rewriting behavior (#128).
+def test_structured_auto_leaves_claude_code_alone():
+    # #605: Claude Code 2.1.335, served on MCP 2026-07-28 since v0.52.0, checks
+    # `structuredContent` against the tool's `outputSchema`, so a compressed typed field
+    # fails the call. "auto" must not compress it; explicit "compress" stays an opt-in.
+    from terse.policy import STRUCTURED_SAFE_CLIENTS
     from terse.policy import structured_mode_for_client as resolve
-    assert resolve("auto", "claude-code") == "compress"      # measured not to validate
+    assert "claude-code" not in STRUCTURED_SAFE_CLIENTS
+    assert resolve("auto", "claude-code") == "leave"
+    assert resolve("compress", "claude-code") == "compress"
+
+
+def test_auto_no_longer_counts_as_rewriting_the_typed_field(monkeypatch):
+    # #605: with no client listed, "auto" cannot rewrite `structuredContent`, so the router
+    # primer must not explain a typed-field wrapper. "compress" still counts, and "auto"
+    # counts again once a client is listed.
+    import terse.policy as policy_mod
+    tiers = ("minify", "tabularize", "dictionary")
+    assert not Policy(rules=[Rule("*", tiers)]).rewrites_structured()
+    assert not Policy(rules=[]).rewrites_structured()
+    assert Policy(rules=[Rule("*", tiers, structured="compress")]).rewrites_structured()
+    monkeypatch.setattr(policy_mod, "STRUCTURED_SAFE_CLIENTS", frozenset({"listed-client"}))
+    assert Policy(rules=[Rule("*", tiers)]).rewrites_structured()
+    assert Policy(rules=[]).rewrites_structured()
+
+
+def test_structured_mode_resolves_against_the_declared_client(monkeypatch):
+    # "auto" is decided by the client's own `clientInfo.name`, and fails CLOSED: an
+    # unknown client, or none at all, must never get the rewriting behavior (#128). The
+    # list is empty since #605, so a hypothetical listed client keeps the mechanism tested.
+    import terse.policy as policy_mod
+    from terse.policy import structured_mode_for_client as resolve
+    monkeypatch.setattr(policy_mod, "STRUCTURED_SAFE_CLIENTS", frozenset({"listed-client"}))
+    assert resolve("auto", "listed-client") == "compress"    # measured not to validate
     assert resolve("auto", "some-other-client") == "leave"
     assert resolve("auto", None) == "leave"                  # no handshake seen
-    assert resolve("auto", "Claude-Code") == "leave"          # exact match only
+    assert resolve("auto", "Listed-Client") == "leave"        # exact match only
     # "auto" tops out at "compress" and never escalates to "replace": every mode up to
     # "compress" is invisible to a client that ignores the typed field, and "replace" is
     # the first one that removes information from the wire.
-    assert resolve("auto", "claude-code") != "replace"
+    assert resolve("auto", "listed-client") != "replace"
     # explicit settings always win over the resolution
-    for client in ("claude-code", "some-other-client", None):
+    for client in ("listed-client", "some-other-client", None):
         assert resolve("leave", client) == "leave"
         assert resolve("compress", client) == "compress"
         assert resolve("replace", client) == "replace"

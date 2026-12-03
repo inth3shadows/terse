@@ -846,34 +846,45 @@ serializes the same data. terse compresses the text block — but **some clients
 typed field and throw the text block away**, so on those tools terse can be doing work and
 delivering nothing.
 
+> **Do not turn this on for Claude Code.** Claude Code 2.1.335 behind terse v0.52.0 or later
+> checks `structuredContent` against the tool's `outputSchema`, and a compressed field makes
+> every such call fail with "Structured content does not match the tool's output schema"
+> (#605). For Claude Code, leave `structured` unset.
+
 Measured against `claude` 2.1.218 (`scripts/probe/structured_content/`, a read-only proxy
-watching what actually lands in the model's context) that is exactly what happens. Turning
-this on puts the codec where the payload really is:
+watching what actually lands in the model's context), Claude Code reads the typed field and
+discards the text block. For a client you have checked does NOT validate the typed field,
+this puts the codec where the payload really is:
 
 ```json
-{ "match": { "tool": "kb.*" },
+{ "match": { "tool": "some-server.*" },
   "tiers": ["minify", "tabularize", "dictionary"],
   "structured": "compress" }
 ```
 
-On the reference fixture: **2,596 → 1,008 chars of the model's real context (61.2%)**,
-against 0% with the default.
+On the reference fixture with Claude Code 2.1.218: **2,596 → 1,008 chars of the model's
+real context (61.2%)**, against 0% with the default.
 
-**You usually do not need to set this.** The default is `"auto"`, which decides per
-connected client: the MCP handshake carries a `clientInfo` name the client *declares*, and
-terse compresses the typed field only for clients measured not to validate it — currently
-Claude Code. Every other client, a client that omits `clientInfo`, and a library caller
-that never handshakes all keep the server's own object untouched. Set `"compress"` or
-`"leave"` explicitly only to override that.
+The default is `"auto"`, which decides per connected client: the MCP handshake carries a
+`clientInfo` name the client *declares*, and terse compresses the typed field only for
+clients measured not to validate it. **No client is on that list now, so `"auto"` leaves
+the typed field alone.** Claude Code was on it until #605: since terse v0.52.0 serves it on
+MCP 2026-07-28, Claude Code 2.1.335 checks `structuredContent` against the tool's
+`outputSchema`, and a compressed field makes the call fail with "Structured content does
+not match the tool's output schema". A client that omits `clientInfo` and a library caller
+that never handshakes also keep the server's own object untouched.
+
+Set `"compress"` only for a client you have checked does not validate the field. On Claude
+Code 2.1.335 it breaks every tool that declares an `outputSchema`.
 
 Why it is gated at all: the MCP spec says clients *should* validate `structuredContent`
 against the tool's `outputSchema`. Leaving it alone merely makes terse a no-op; rewriting
-it for a validating client would **break tools that worked**. The allowlist is measured,
-not assumed — neither a wrong type nor a terse envelope in place of the declared record
-array draws a complaint from the reference client.
+it for a validating client would **break tools that worked**, which is what happened in
+#605. The allowlist is measured, not assumed: on Claude Code 2.1.218, neither a wrong type
+nor a terse envelope in place of the declared record array drew a complaint.
 
-Check whether it applies to you before bothering: a tool that declares an `outputSchema`
-is the one that will emit the field. Among common servers, filesystem (14/14 tools),
+A tool that declares an `outputSchema` is the one that emits the field, and so the one
+that breaks on a client that validates it. Among common servers, filesystem (14/14 tools),
 memory (9/9) and kb (27/27) all do; git, fetch, serena and playwright do not.
 
 #### `"structured": "replace"` — and why you almost certainly don't want it
@@ -883,7 +894,7 @@ Measured against the same client, it saves nothing:
 
 | mode | what reaches the model |
 |---|--:|
-| default (`auto` → `leave` for an unlisted client) | 2,596 chars |
+| default (`auto` → `leave` for every client) | 2,596 chars |
 | `"compress"` | **1,008 chars** |
 | `"replace"` | 1,008 chars — *no further change* |
 
@@ -891,8 +902,8 @@ Claude Code had already thrown the block away, so removing it takes ~2,596 chars
 local stdio pipe and nothing off the model's context. It ships for the client that
 forwards *both* fields — for which it roughly halves the result, and which under
 `"compress"` can receive a cross-call diff in the block that contradicts the full envelope
-in the typed field. No such client has been measured. If you are on Claude Code,
-`"compress"` is the end of the line.
+in the typed field. No such client has been measured. On Claude Code 2.1.335 neither
+`"compress"` nor `"replace"` works for a tool with an `outputSchema` (#605).
 
 It is never what `"auto"` resolves to, and it drops nothing unless all five guards hold:
 the mode is explicitly `"replace"`, the rule has non-empty `tiers`, the result is not an
