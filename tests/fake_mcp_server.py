@@ -24,6 +24,13 @@ waits for the client's reply and returns it as the result). A tools/call carryin
 JSON-RPC batch array is answered with an array. FAKE_SECRET (a string) makes this server
 leak it everywhere it can: every tools/call result and a notifications/message before it,
 resources/read|list, resources/templates/list, prompts/list, and any other request's result.
+
+FAKE_STRICT_ERA=1 makes this server act like a Python `mcp` 2.x server whose connection began
+with `initialize` (#600): `server/discover` gets -32601, a request carrying an
+`io.modelcontextprotocol/*` key in `params._meta` gets -32600, and so does any request other
+than initialize/ping before `notifications/initialized`. FAKE_METHOD_LOG (a path) appends
+each received message's method, `params._meta` and, for `initialize`, its params as a JSON
+line.
 """
 import json
 import os
@@ -88,6 +95,9 @@ def main() -> None:
     tools = [{"name": n} for n in
              (os.environ.get("FAKE_TOOLS") or "gh.api.items,fs.read").split(",")]
     secret = os.environ.get("FAKE_SECRET")
+    strict = os.environ.get("FAKE_STRICT_ERA") == "1"
+    method_log = os.environ.get("FAKE_METHOD_LOG")
+    initialized = False
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -108,6 +118,29 @@ def main() -> None:
             continue
         mid = msg.get("id")
         method = msg.get("method")
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if method_log:
+            with open(method_log, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"method": method, "meta": params.get("_meta"),
+                                    "init": params if method == "initialize" else None})
+                        + "\n")
+        if strict and method == "notifications/initialized":
+            initialized = True
+        if strict and method is not None and mid is not None:
+            meta = params.get("_meta")
+            why = None
+            if method == "server/discover":
+                _write({"jsonrpc": "2.0", "id": mid,
+                        "error": {"code": -32601, "message": "Method not found"}})
+                continue
+            if isinstance(meta, dict) and any(k.startswith("io.modelcontextprotocol/")
+                                              for k in meta):
+                why = "requests carrying the 2026-07-28 envelope are not accepted"
+            elif method not in ("initialize", "ping") and not initialized:
+                why = "Received request before initialization was complete"
+            if why:
+                _write({"jsonrpc": "2.0", "id": mid, "error": {"code": -32600, "message": why}})
+                continue
         if method == "initialize":
             if init_delay:
                 time.sleep(init_delay)

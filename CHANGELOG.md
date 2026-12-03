@@ -13,6 +13,24 @@ fails that pull request until the section has moved.
 
 ## [Unreleased]
 
+### Added
+- `terse proxy` and the router serve clients on MCP 2026-07-28 (#600). Claude Code opens
+  every connection with `server/discover`; terse now answers it with a discover result
+  instead of -32601, so the session runs on the new protocol. The servers behind terse
+  still speak the `initialize` era: the discover becomes an `initialize` +
+  `notifications/initialized` and the reply is converted, so the format primer, the
+  per-session resets, the router's snapshot and the session ledger work as before. In
+  such a session terse strips the `io.modelcontextprotocol/*` keys from each request's
+  `_meta` (a Python `mcp` 2.x server set up with `initialize` rejects them with -32600),
+  answers `subscriptions/listen` with -32601, and has the router answer a server's own
+  request (such as codegraph's `roots/list`) with -32601, since a 2026-07-28 client never
+  replies to one. The servers are told the client has no capabilities, so roots,
+  elicitation and sampling are not offered to them. A client that sends `initialize` is
+  served exactly as before. Known limit: a server that speaks ONLY 2026-07-28 still
+  cannot be proxied.
+
+## [0.51.1] - 2026-12-02
+
 ### Fixed
 - `terse proxy` and the router answer MCP 2026-07-28's `server/discover` with -32601
   themselves instead of forwarding it (#600). Claude Code sends that probe before

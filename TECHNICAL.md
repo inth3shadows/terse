@@ -678,13 +678,20 @@ by the next patch (PyPI versions cannot be re-uploaded).
   not all clients surface `instructions`; the inline self-describing forms remain the
   fallback. This was the main open question for proxy *usefulness* (correctness is
   covered by the round-trip tests).
-  Because the primer rides `initialize`, both proxies answer MCP 2026-07-28's
-  `server/discover` themselves with -32601 and never forward it (#600). A client that
-  speaks both revisions (Claude Code does) probes `server/discover` first and falls back
-  to `initialize` on that error; a forwarded probe let a downstream that answered it
-  (any Python `mcp` 2.x server) move the session to the new revision, where no primer
-  is sent. Until terse speaks 2026-07-28 itself, a server that supports ONLY that
-  revision cannot be proxied (it rejects the `initialize` terse forwards).
+  A client on MCP 2026-07-28 never sends `initialize`: it opens with `server/discover`
+  (Claude Code does, and verified it reads `instructions` from that answer). Both proxies
+  translate at the client edge (`src/terse/era.py`, #600) and keep speaking the
+  `initialize` era to every server: the discover becomes a 2025-11-25 `initialize` (same
+  id, no client capabilities) plus `notifications/initialized`, and the reply goes back
+  as a discover result carrying the same instructions, so the primer, the per-session
+  resets, the router's snapshot and the session ledger run through the one path they
+  already use. In such a session the `io.modelcontextprotocol/*` keys are stripped from
+  each request's `_meta` (a Python `mcp` 2.x server set up with `initialize` rejects
+  them), `subscriptions/listen` is answered -32601, and the router answers a server's
+  own request (e.g. `roots/list`) with -32601, since a 2026-07-28 client never replies
+  to one. If the downstream `initialize` fails, the error goes back as the discover's
+  answer and the client falls back to `initialize` as before. A server that speaks ONLY
+  2026-07-28 still cannot be proxied (it rejects the `initialize` terse sends).
   **Measured (`terse fluency`):** the "Claude Haiku 4.5" figure previously quoted here
   (96–100% paired, ~38% token saving, jointly attributed alongside Gemini 2.5 Flash and
   a DeepSeek alias-resolution figure of 83% bare / 100% with primer) predates the fix

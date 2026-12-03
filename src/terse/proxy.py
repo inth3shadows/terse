@@ -39,6 +39,7 @@ from typing import Any, TextIO
 from . import lossy as lossy_mod
 from . import policy as policy_mod
 from . import text_diff, transforms
+from .era import ClientEra
 
 # Only the two cadence labels, at module scope: they are string constants, `stats` has no
 # module-level dependency on anything heavy (json/os/re/time plus `_secure_io` and the
@@ -2484,36 +2485,6 @@ def nonobject_params_reply(line: str) -> str | None:
     return "" if mid is None else error_line(mid, -32602, NONOBJECT_PARAMS_MESSAGE)
 
 
-# MCP 2026-07-28 replaces the `initialize` handshake with `server/discover` (#600). A
-# client that speaks both (Claude Code since at least 2.1.334) sends `server/discover`
-# first and falls back to `initialize` on an error. terse speaks only the `initialize`
-# era: its primer rides `initialize.instructions` and its per-session resets fire on
-# `initialize`. Forwarding the probe let the downstream decide the era, so a server that
-# answered it (any Python `mcp` 2.x server does) moved the session to the new protocol
-# with no primer. Both proxies therefore answer it themselves, never forwarding it.
-DISCOVER_METHOD = "server/discover"
-DISCOVER_REFUSED_MESSAGE = ("Method not found: server/discover (terse proxies MCP "
-                            "2025-11-25 and earlier; see terse #600)")
-
-
-def discover_refused_reply(line: str) -> str | None:
-    """None when `line` is not a `server/discover` message (forward it as usual).
-    Otherwise the -32601 reply to write back, or "" for an id-less one, which is
-    dropped. Either way the line is not forwarded."""
-    # Every line passes through here, so parse only when the method could be present:
-    # the name is in the raw text unless a JSON escape spells it (`\/` or `\u....`).
-    if "discover" not in line and "\\u" not in line:
-        return None
-    try:
-        msg = json.loads(line)
-    except (json.JSONDecodeError, ValueError, RecursionError):
-        return None
-    if not isinstance(msg, dict) or msg.get("method") != DISCOVER_METHOD:
-        return None
-    mid = msg.get("id")
-    return "" if mid is None else error_line(mid, -32601, DISCOVER_REFUSED_MESSAGE)
-
-
 def _encodable(text: str) -> bool:
     """False for a str holding a lone surrogate (or a surrogateescape'd byte), which a
     strict UTF-8 stream cannot write."""
@@ -2988,6 +2959,8 @@ def run_proxy(
     # client->server side answering a swallowed terse.retrieve call (#10). Serialize every
     # write+flush to it so a synthesized reply can't interleave mid-line with a result.
     out_lock = Lock()
+    era = ClientEra()                    # which MCP era the client speaks (#600)
+    downstream = transport.outbound()    # one writer: `pump` and `translate_era` share it
 
     try:
         def client_to_server() -> None:
@@ -3017,10 +2990,7 @@ def run_proxy(
                 # nothing when nothing was dropped: it returns a legible miss and swallows.
                 # A named call with non-object params is answered -32602 here, as the
                 # router does, and never forwarded (#514).
-                # `server/discover` is answered -32601 here, as the router does (#600).
                 rejected = nonobject_params_reply(line)
-                if rejected is None:
-                    rejected = discover_refused_reply(line)
                 if rejected is not None:
                     if rejected:
                         record = (wire.stage("client_out", rejected, status="synthesized",
@@ -3043,8 +3013,47 @@ def run_proxy(
                         cout.write(reply + "\n")
                         cout.flush()
                     return SWALLOW
+                if era.modern or ClientEra.concerns(line):
+                    line = translate_era(line)
+                    if not line:
+                        return SWALLOW
                 inter.note_request(line)
                 return line  # forward request unchanged; only observe
+
+            def translate_era(line: str) -> str:
+                """MCP 2026-07-28 at the client edge (`era.py`, #600): the line to forward,
+                "" for none. A `server/discover` becomes `initialize` + `initialized`;
+                the first is written downstream here, on this thread, so it reaches the
+                server before the line `pump` writes."""
+                try:
+                    msg = json.loads(line)
+                except (ValueError, RecursionError):
+                    return line
+                if not isinstance(msg, dict):
+                    return line
+                reply, forward = era.on_client(msg)
+                if reply:
+                    record = (wire.stage("client_out", reply, status="local_answer",
+                                         origin="era") if wire is not None else None)
+                    with out_lock:
+                        if record is not None:
+                            record()
+                        cout.write(reply + "\n")
+                        cout.flush()
+                if forward is None:
+                    return line
+                if not forward:
+                    return ""
+                lines = [json.dumps(m, separators=(",", ":"), ensure_ascii=False)
+                         for m in forward]
+                for early in lines[:-1]:
+                    inter.note_request(early)
+                    if wire is not None:
+                        wire.stage("server_out", early, status="synthesized", origin="era",
+                                   peer=peer_label)()
+                    downstream.write(early + "\n")
+                    downstream.flush()
+                return lines[-1]
             # A strict decoder raises on invalid UTF-8 INSIDE pump's iterator, outside its
             # per-line containment: one stray byte killed this thread, half-closed the
             # child and ended the session with exit 0. multiproxy has had this since #517.
@@ -3053,10 +3062,10 @@ def run_proxy(
                 if hasattr(cin, "reconfigure"):
                     cin.reconfigure(errors="surrogateescape")
                 if wire is None:
-                    pump(cin, transport.outbound(), fwd)
+                    pump(cin, downstream, fwd)
                 else:
                     tap, stage = wire.tap, wire.stage
-                    pump(cin, transport.outbound(), fwd,
+                    pump(cin, downstream, fwd,
                          on_read=lambda raw: tap("client_in", raw),
                          on_write=lambda out: stage("server_out", out, peer=peer_label))
             finally:
@@ -3075,7 +3084,11 @@ def run_proxy(
 
         def downstream_line(line: str) -> Any:
             last_output[0] = time.monotonic()
-            return inter.transform_response(line)
+            out = inter.transform_response(line)
+            if out is SWALLOW:
+                return out
+            # A no-op unless a `server/discover` is waiting for its `initialize` reply.
+            return era.reply(line if out is None else out)
 
         def server_to_client() -> None:
             if wire is None:

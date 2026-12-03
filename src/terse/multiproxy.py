@@ -79,9 +79,8 @@ from typing import Any, TextIO
 from . import lossy as lossy_mod
 from . import policy as policy_mod
 from ._secure_io import mkdir_restricted, write_restricted
+from .era import SERVER_REQUEST_REFUSED_MESSAGE, ClientEra
 from .proxy import (
-    DISCOVER_METHOD,
-    DISCOVER_REFUSED_MESSAGE,
     NONOBJECT_PARAMS_MESSAGE,
     PRIMER_ALWAYS,
     PRIMER_HEAD,
@@ -815,6 +814,7 @@ class Router:
         # Set by `_write_client` when a write to the client fails with OSError (broken
         # pipe, closed fd): nothing can be answered again, so the client loop stops.
         self.client_gone = False
+        self.era = ClientEra()   # which MCP era the client speaks (#600, era.py)
         self.debug = debug
         self.broadcast_timeout = broadcast_timeout
         self.routed_timeout = routed_timeout
@@ -1114,15 +1114,21 @@ class Router:
         return True
 
     def _dispatch_client(self, msg: dict, line: str) -> None:
-        method, mid = msg.get("method"), msg.get("id")
-
-        if method == DISCOVER_METHOD:
-            # Answered here, never forwarded (#600, see proxy.DISCOVER_METHOD). Before
-            # this it went to peer 0 alone, so that one peer decided the session's era
-            # and the client would have read only its capabilities and instructions.
-            if mid is not None:
-                self._write_error(mid, -32601, DISCOVER_REFUSED_MESSAGE)
+        # MCP 2026-07-28 at the client edge (era.py, #600): `server/discover` becomes the
+        # `initialize` + `initialized` every path below already handles, and a modern
+        # request loses the `_meta` keys the peers' old-era connections reject. The
+        # replacements go straight to `_dispatch_one`, never back through the era.
+        reply, forward = self.era.on_client(msg)
+        if reply:
+            self._write_client(reply, status="local_answer", origin="era")
+        if forward is None:
+            self._dispatch_one(msg, line)
             return
+        for m in forward:
+            self._dispatch_one(m, json.dumps(m, separators=(",", ":"), ensure_ascii=False))
+
+    def _dispatch_one(self, msg: dict, line: str) -> None:
+        method, mid = msg.get("method"), msg.get("id")
 
         if method == "tools/call":
             self._route_call(msg)
@@ -1525,7 +1531,8 @@ class Router:
         `status`/`origin` label it in the wire log. A merged or snapshot-served reply holds
         every peer's share, so with any peer excluded as a whole it is excluded outright
         (over-excluding a list is the safe direction) — whatever its id says."""
-        line = escape_surrogates(line)      # writable as UTF-8 (#564)
+        # A no-op unless a `server/discover` is waiting for its `initialize` reply.
+        line = escape_surrogates(self.era.reply(line))      # writable as UTF-8 (#564)
         record = None
         if self.wire is not None:
             # A second guard, kept on purpose (#526): the id-based exclusion already
@@ -1636,6 +1643,13 @@ class Router:
                     # drawn from the same space a client's routed-call id lives in, so
                     # treating it as a possible routed-call reply first could pop/cancel
                     # an unrelated in-flight call's timeout purely on id coincidence.
+                    if self.era.modern:
+                        # A modern client never answers one (era.py), so the peer would
+                        # wait out its own timeout. It was told the client has no
+                        # capabilities; this answers a peer that asks anyway.
+                        self._write_peer(peer_idx, error_line(
+                            msg["id"], -32601, SERVER_REQUEST_REFUSED_MESSAGE))
+                        return SWALLOW
                     return self._rewrite_server_request(peer_idx, msg)
                 key = (peer_idx, msg["id"])
                 with self._pending_lock:
