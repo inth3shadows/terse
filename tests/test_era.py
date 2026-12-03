@@ -5,6 +5,7 @@ import io
 import json
 import pathlib
 import sys
+import time
 from threading import Lock
 
 import pytest
@@ -262,3 +263,196 @@ def test_router_answers_a_peer_request_itself_in_a_modern_session():
     assert answer == [{"jsonrpc": "2.0", "id": "cg-srv-1", "error": {
         "code": -32601, "message": SERVER_REQUEST_REFUSED_MESSAGE}}]
     assert "roots/list" not in out.getvalue()
+
+
+# --- #603 review round 1 (ledger .review/pr-603.md) ---
+
+def test_f1_router_refusing_a_second_discover_does_not_end_the_first():
+    t0, t1 = _FakePeerTransport(), _FakePeerTransport()
+    peers = [Peer("a", t0, Interceptor(POL)), Peer("b", t1, Interceptor(POL))]
+    out = io.StringIO()
+    router = Router(peers, out, Lock(), broadcast_timeout=1000)
+    try:
+        router.route_client_line(_line(DISCOVER))
+        router.route_client_line(_line(DISCOVER))          # same id, still pending
+        for i in (0, 1):
+            router.from_peer(i)(_line({"jsonrpc": "2.0", "id": f"terse-b0-{i}",
+                                       "result": INIT_RESULT}))
+        router.route_client_line(_line({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                                        "params": {"name": "a__x", "_meta": META}}))
+    finally:
+        router.close_senders()
+    got = [json.loads(ln) for ln in out.getvalue().splitlines() if ln.strip()]
+    assert [("error" in m, "supportedVersions" in m.get("result", {})) for m in got] == [
+        (True, False), (False, True)]
+    calls = [json.loads(ln) for ln in t0.out.getvalue().splitlines()
+             if '"tools/call"' in ln]
+    assert calls and "_meta" not in calls[0]["params"]
+
+
+class _HeldInput:
+    """Client stdin that stays open until `done(cout)` (or 10 s): a real client keeps
+    the connection open, and terse half-closes the server's stdin at client EOF."""
+
+    def __init__(self, lines, cout, done):
+        self.lines, self.cout, self.done = lines, cout, done
+
+    def __iter__(self):
+        yield from self.lines
+        deadline = time.monotonic() + 10
+        while not self.done(self.cout.getvalue()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+
+def _run_single(tmp_path, monkeypatch, lines, hold_until=None, **env):
+    log = tmp_path / "seen.jsonl"
+    monkeypatch.setenv("FAKE_STRICT_ERA", "1")
+    monkeypatch.setenv("FAKE_METHOD_LOG", str(log))
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    raw = [(ln if isinstance(ln, str) else _line(ln)) + "\n" for ln in lines]
+    cout = io.StringIO()
+    cin = (io.StringIO("".join(raw)) if hold_until is None
+           else _HeldInput(raw, cout, hold_until))
+    wire = tmp_path / "wire"
+    assert run_proxy([sys.executable, str(FAKE)], POL, stdin=cin, stdout=cout,
+                     wire_log=str(wire)) == 0
+    sent = [json.loads(ln) for f in wire.rglob("*.jsonl") for ln in f.read_text().splitlines()]
+    return _by_id(cout), _seen(log), sent
+
+
+@pytest.mark.parametrize("method,expected", [
+    ("roots/list", {"error": {"code": -32601, "message": SERVER_REQUEST_REFUSED_MESSAGE}}),
+    ("ping", {"result": {}})])
+def test_f2_f5_single_proxy_answers_a_server_request_itself(tmp_path, monkeypatch,
+                                                            method, expected):
+    got, _, sent = _run_single(tmp_path, monkeypatch, [
+        DISCOVER, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "fake.ask", "arguments": {"method": method},
+                              "_meta": META}}],
+        hold_until=lambda out: '"id": 1' in out or '"id":1' in out)
+    assert all(m.get("method") is None for m in got.values())   # nothing asked the client
+    answers = [json.loads(r["line"]) for r in sent
+               if r.get("hop") == "server_out" and r.get("jsonrpc_id") == "srv-1"]
+    assert answers == [{"jsonrpc": "2.0", "id": "srv-1", **expected}]
+    assert "result" in got[1]          # the call itself still completes
+
+
+def test_f5_router_answers_a_peer_ping_with_an_empty_result():
+    t0, t1 = _FakePeerTransport(), _FakePeerTransport()
+    peers = [Peer("a", t0, Interceptor(POL)), Peer("b", t1, Interceptor(POL))]
+    router = Router(peers, io.StringIO(), Lock(), broadcast_timeout=1000)
+    try:
+        router.route_client_line(_line(DISCOVER))
+        assert router.from_peer(0)(_line({"jsonrpc": "2.0", "id": 8,
+                                          "method": "ping"})) is SWALLOW
+    finally:
+        router.close_senders()
+    sent = [json.loads(ln) for ln in t0.out.getvalue().splitlines() if ln.strip()]
+    assert {"jsonrpc": "2.0", "id": 8, "result": {}} in sent
+
+
+def test_f3_a_lone_surrogate_in_client_info_still_never_reaches_the_server(tmp_path,
+                                                                          monkeypatch):
+    raw = ('{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{"_meta":'
+           '{"io.modelcontextprotocol/clientInfo":{"name":"\\ud800x","version":"1"}}}}')
+    got, seen, _ = _run_single(tmp_path, monkeypatch, [raw])
+    assert [s["method"] for s in seen] == ["initialize", "notifications/initialized"]
+    assert got["d"]["result"]["supportedVersions"] == [MODERN_VERSION]
+
+
+def test_f4_single_proxy_adopts_the_handshake_when_the_client_falls_back(tmp_path,
+                                                                        monkeypatch):
+    # Claude Code gives up on discover after ~3 s and sends initialize on the same
+    # connection; the server is still answering the initialize terse already sent.
+    got, seen, _ = _run_single(tmp_path, monkeypatch, [
+        DISCOVER,
+        {"jsonrpc": "2.0", "id": 0, "method": "initialize",
+         "params": {"protocolVersion": LEGACY_VERSION, "capabilities": {},
+                    "clientInfo": CLIENT_INFO}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}],
+        FAKE_INIT_DELAY="0.5")
+    assert [s["method"] for s in seen] == ["initialize", "notifications/initialized",
+                                           "tools/list"]
+    assert "server-discover-probe-1" not in got          # the client gave up on it
+    assert got[0]["result"]["protocolVersion"]           # an initialize result, id 0
+    assert got[1]["result"]["tools"]
+
+
+def test_f4_router_adopts_the_handshake_when_the_client_falls_back(tmp_path):
+    log = tmp_path / "gh.jsonl"
+    cfg = tmp_path / "multi.json"
+    cfg.write_text(json.dumps({"downstreams": [
+        {"name": "gh", "command": [sys.executable, str(FAKE)],
+         "env": {"FAKE_STRICT_ERA": "1", "FAKE_METHOD_LOG": str(log),
+                 "FAKE_INIT_DELAY": "0.5"}}]}), encoding="utf-8")
+    cin = io.StringIO("".join(_line(m) + "\n" for m in [
+        DISCOVER,
+        {"jsonrpc": "2.0", "id": 0, "method": "initialize",
+         "params": {"protocolVersion": LEGACY_VERSION, "capabilities": {}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"}]))
+    cout = io.StringIO()
+    assert run_multi_proxy(str(cfg), POL, stdin=cin, stdout=cout) == 0
+    got = _by_id(cout)
+    assert [s["method"] for s in _seen(log)] == ["initialize", "notifications/initialized"]
+    assert "server-discover-probe-1" not in got
+    assert got[0]["result"]["protocolVersion"]
+
+
+def test_f6_only_the_envelope_keys_are_stripped():
+    era = ClientEra()
+    era.on_client(DISCOVER)
+    keep = {"io.modelcontextprotocol/related-task": {"taskId": "t1"}, "progressToken": 2}
+    _, forward = era.on_client({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                "params": {"name": "x", "_meta": {**META, **keep}}})
+    assert forward[0]["params"]["_meta"] == keep
+
+
+@pytest.mark.parametrize("line,expected", [
+    ('{"id":1,"method":"tools/call","params":{"arguments":{"t":"a\\nb \\"q\\""}}}', False),
+    ('{"id":1,"method":"server\\/discover"}', True),
+    ('{"id":1,"method":"\\u0069nitialize"}', True)])
+def test_f7_the_precheck_ignores_escapes_that_cannot_spell_a_method(line, expected):
+    assert ClientEra.concerns(line) is expected
+
+
+def test_f8_a_request_the_parse_would_not_hold_is_forwarded_as_it_came(tmp_path,
+                                                                     monkeypatch):
+    raw = ('{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fake.echo",'
+           '"arguments":{"a":1e400},"_meta":' + json.dumps(META) + '}}')
+    _, _, sent = _run_single(tmp_path, monkeypatch, [DISCOVER, raw])
+    out = [r["line"] for r in sent if r.get("hop") == "server_out" and r.get("jsonrpc_id") == 4]
+    assert out == [raw]
+
+
+@pytest.mark.parametrize("router", [False, True])
+def test_f9_an_escaped_discover_is_translated(tmp_path, monkeypatch, router):
+    raw = ('{"jsonrpc":"2.0","id":"e","method":"server\\/discover","params":{"_meta":'
+           + json.dumps(META) + '}}')
+    if not router:
+        got, seen, _ = _run_single(tmp_path, monkeypatch, [raw])
+    else:
+        log = tmp_path / "gh.jsonl"
+        cfg = tmp_path / "multi.json"
+        cfg.write_text(json.dumps({"downstreams": [
+            {"name": "gh", "command": [sys.executable, str(FAKE)],
+             "env": {"FAKE_STRICT_ERA": "1", "FAKE_METHOD_LOG": str(log)}}]}),
+            encoding="utf-8")
+        cout = io.StringIO()
+        assert run_multi_proxy(str(cfg), POL, stdin=io.StringIO(raw + "\n"),
+                               stdout=cout) == 0
+        got, seen = _by_id(cout), _seen(log)
+    assert got["e"]["result"]["supportedVersions"] == [MODERN_VERSION]
+    assert "server/discover" not in [s["method"] for s in seen]
+
+
+def test_f9_an_old_era_line_that_only_names_discover_is_forwarded_byte_for_byte(
+        tmp_path, monkeypatch):
+    lines = ['{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}',
+             '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+             '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fake.echo",'
+             '"arguments":{"q":"server/discover \\u00e9 initialize"}}}']
+    _, _, sent = _run_single(tmp_path, monkeypatch, lines)
+    out = [r["line"] for r in sent if r.get("hop") == "server_out"]
+    assert out == lines

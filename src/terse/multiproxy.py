@@ -79,7 +79,7 @@ from typing import Any, TextIO
 from . import lossy as lossy_mod
 from . import policy as policy_mod
 from ._secure_io import mkdir_restricted, write_restricted
-from .era import SERVER_REQUEST_REFUSED_MESSAGE, ClientEra
+from .era import ClientEra, server_request_reply
 from .proxy import (
     NONOBJECT_PARAMS_MESSAGE,
     PRIMER_ALWAYS,
@@ -1120,7 +1120,9 @@ class Router:
         # replacements go straight to `_dispatch_one`, never back through the era.
         reply, forward = self.era.on_client(msg)
         if reply:
-            self._write_client(reply, status="local_answer", origin="era")
+            # Not through `era.reply`: a refusal of a second discover carries the pending
+            # one's id and would be taken for its answer (#603 review, F1).
+            self._write_client(reply, status="local_answer", origin="era", translate=False)
         if forward is None:
             self._dispatch_one(msg, line)
             return
@@ -1526,13 +1528,15 @@ class Router:
         self._senders[idx].send(line, origin)
 
     def _write_client(self, line: str, *, status: str = "synthesized",
-                      origin: str = "router") -> None:
+                      origin: str = "router", translate: bool = True) -> None:
         """Every router-originated client line (peer passthroughs go through `pump`).
         `status`/`origin` label it in the wire log. A merged or snapshot-served reply holds
         every peer's share, so with any peer excluded as a whole it is excluded outright
         (over-excluding a list is the safe direction) — whatever its id says."""
         # A no-op unless a `server/discover` is waiting for its `initialize` reply.
-        line = escape_surrogates(self.era.reply(line))      # writable as UTF-8 (#564)
+        if translate:
+            line = self.era.reply(line)
+        line = escape_surrogates(line)      # writable as UTF-8 (#564)
         record = None
         if self.wire is not None:
             # A second guard, kept on purpose (#526): the id-based exclusion already
@@ -1647,8 +1651,8 @@ class Router:
                         # A modern client never answers one (era.py), so the peer would
                         # wait out its own timeout. It was told the client has no
                         # capabilities; this answers a peer that asks anyway.
-                        self._write_peer(peer_idx, error_line(
-                            msg["id"], -32601, SERVER_REQUEST_REFUSED_MESSAGE))
+                        self._write_peer(peer_idx,
+                                         escape_surrogates(server_request_reply(msg)))
                         return SWALLOW
                     return self._rewrite_server_request(peer_idx, msg)
                 key = (peer_idx, msg["id"])

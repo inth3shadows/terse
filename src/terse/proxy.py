@@ -39,7 +39,7 @@ from typing import Any, TextIO
 from . import lossy as lossy_mod
 from . import policy as policy_mod
 from . import text_diff, transforms
-from .era import ClientEra
+from .era import ClientEra, server_request_reply
 
 # Only the two cadence labels, at module scope: they are string constants, `stats` has no
 # module-level dependency on anything heavy (json/os/re/time plus `_secure_io` and the
@@ -2960,7 +2960,21 @@ def run_proxy(
     # write+flush to it so a synthesized reply can't interleave mid-line with a result.
     out_lock = Lock()
     era = ClientEra()                    # which MCP era the client speaks (#600)
-    downstream = transport.outbound()    # one writer: `pump` and `translate_era` share it
+    # The server's stdin has two writers once the client speaks MCP 2026-07-28: the
+    # client->server pump (with the handshake `translate_era` adds) and the server->client
+    # side answering a server's own request (`era.py`). Same reasoning as `out_lock`.
+    downstream = transport.outbound()
+    down_lock = Lock()
+
+    def write_downstream(line: str) -> None:
+        """A line terse itself sends the server, logged as the era's."""
+        record = (wire.stage("server_out", line, status="synthesized", origin="era",
+                             peer=peer_label) if wire is not None else None)
+        with down_lock:
+            if record is not None:
+                record()
+            downstream.write(line + "\n")
+            downstream.flush()
 
     try:
         def client_to_server() -> None:
@@ -3026,13 +3040,17 @@ def run_proxy(
                 the first is written downstream here, on this thread, so it reaches the
                 server before the line `pump` writes."""
                 try:
-                    msg = json.loads(line)
-                except (ValueError, RecursionError):
+                    # Faithful, because a stripped request is re-serialized: a value the
+                    # parse would not hold (`1e400`, a duplicate key) is forwarded as it
+                    # came, and a strict server then refuses that one request (F8).
+                    msg = transforms.loads_faithful(line)
+                except (ValueError, RecursionError):   # UnfaithfulJSON is a ValueError
                     return line
                 if not isinstance(msg, dict):
                     return line
                 reply, forward = era.on_client(msg)
                 if reply:
+                    reply = escape_surrogates(reply)     # #564
                     record = (wire.stage("client_out", reply, status="local_answer",
                                          origin="era") if wire is not None else None)
                     with out_lock:
@@ -3044,15 +3062,18 @@ def run_proxy(
                     return line
                 if not forward:
                     return ""
-                lines = [json.dumps(m, separators=(",", ":"), ensure_ascii=False)
-                         for m in forward]
+                try:
+                    # allow_nan=False: a number past double range parsed to inf, which
+                    # would be written as the non-JSON `Infinity` (#603 review, F8).
+                    lines = [escape_surrogates(json.dumps(m, separators=(",", ":"),
+                                                          ensure_ascii=False,
+                                                          allow_nan=False))
+                             for m in forward]
+                except ValueError:
+                    return line
                 for early in lines[:-1]:
                     inter.note_request(early)
-                    if wire is not None:
-                        wire.stage("server_out", early, status="synthesized", origin="era",
-                                   peer=peer_label)()
-                    downstream.write(early + "\n")
-                    downstream.flush()
+                    write_downstream(early)
                 return lines[-1]
             # A strict decoder raises on invalid UTF-8 INSIDE pump's iterator, outside its
             # per-line containment: one stray byte killed this thread, half-closed the
@@ -3062,10 +3083,10 @@ def run_proxy(
                 if hasattr(cin, "reconfigure"):
                     cin.reconfigure(errors="surrogateescape")
                 if wire is None:
-                    pump(cin, downstream, fwd)
+                    pump(cin, downstream, fwd, lock=down_lock)
                 else:
                     tap, stage = wire.tap, wire.stage
-                    pump(cin, downstream, fwd,
+                    pump(cin, downstream, fwd, lock=down_lock,
                          on_read=lambda raw: tap("client_in", raw),
                          on_write=lambda out: stage("server_out", out, peer=peer_label))
             finally:
@@ -3084,6 +3105,19 @@ def run_proxy(
 
         def downstream_line(line: str) -> Any:
             last_output[0] = time.monotonic()
+            if era.modern and '"method"' in line:
+                try:
+                    msg = json.loads(line)
+                except (ValueError, RecursionError):
+                    msg = None
+                if (isinstance(msg, dict) and isinstance(msg.get("method"), str)
+                        and msg.get("id") is not None):
+                    # A server's own request: a modern client never answers it (era.py).
+                    try:
+                        write_downstream(escape_surrogates(server_request_reply(msg)))
+                    except (OSError, ValueError):
+                        pass        # the client left and the server's stdin is closed
+                    return SWALLOW
             out = inter.transform_response(line)
             if out is SWALLOW:
                 return out

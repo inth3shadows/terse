@@ -10,15 +10,24 @@ ledger all run through the one `initialize` path they already use:
   `notifications/initialized`, and the reply to that id goes back as a discover result.
   An error reply passes through and the connection stays in the old era, so the client
   falls back to `initialize` exactly as it did when terse refused the probe.
-- In a modern session, the `io.modelcontextprotocol/*` keys are stripped from each
-  request's `params._meta`: a Python `mcp` 2.x server whose connection began with
-  `initialize` rejects any request carrying them (-32600, verified on 2.3.0).
+- Claude Code waits about 3 s for the discover answer, then gives up and sends
+  `initialize` on the same connection (verified on 2.1.335 with a 12 s and a 40 s
+  delay). A cold start (no router snapshot, a slow server) takes longer than that. The
+  `initialize` the servers already received is then adopted: the client's `initialize`
+  is not forwarded, its reply is the pending one under the client's id, and the
+  client's `notifications/initialized` is dropped, since the servers already got one.
+- In a modern session, the request-envelope keys (`io.modelcontextprotocol/`
+  protocolVersion, clientCapabilities, clientInfo) are stripped from each request's
+  `params._meta`: a Python `mcp` 2.x server whose connection began with `initialize`
+  rejects a request carrying the protocolVersion key (-32600, verified on 2.3.0). Other
+  `_meta` keys, including other reserved ones, pass through.
 - `subscriptions/listen` is answered -32601 here. Claude Code carries on without it,
   and still re-lists on an unsolicited `notifications/tools/list_changed` (verified on
   2.1.335), which is how the router reports a changed tool list.
 - The servers are told the client has no capabilities: a modern client never answers
   a server-to-client request (`roots/list` went unanswered in the same check), so a
-  server must not be invited to send one.
+  server must not be invited to send one. One that asks anyway is answered by terse
+  (`server_request_reply`): `ping` with an empty result, anything else with -32601.
 
 Not done here: `resultType` on every result (Claude Code accepts results without it,
 and adding it would re-serialize every result line), and the new-era features (MRTR,
@@ -36,6 +45,8 @@ LEGACY_VERSION = "2025-11-25"
 DISCOVER_METHOD = "server/discover"
 LISTEN_METHOD = "subscriptions/listen"
 META_PREFIX = "io.modelcontextprotocol/"
+ENVELOPE_KEYS = frozenset(META_PREFIX + k for k in
+                          ("protocolVersion", "clientCapabilities", "clientInfo"))
 INITIALIZED = '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 LISTEN_REFUSED_MESSAGE = ("Method not found: subscriptions/listen (terse sends "
                           "list_changed notifications without a subscription)")
@@ -87,14 +98,17 @@ class ClientEra:
         self._lock = Lock()
         self.modern = False
         self._pending: Any = _UNSET      # id of the discover now being answered
+        self._adopted: Any = _UNSET      # id of a fallback initialize that takes its reply
+        self._drop_initialized = False   # the client's own `initialized` is a duplicate
         self._answer: dict | None = None
 
     @staticmethod
     def concerns(line: str) -> bool:
-        """Cheap pre-check for a raw client line, so a legacy session parses nothing
-        extra. A JSON escape (`\\/`, `\\u....`) could spell a method name, so a line
-        holding one is checked too."""
-        return "discover" in line or "initialize" in line or "\\" in line
+        """Cheap pre-check for a raw client line in an old-era session: False means
+        `on_client` would leave it alone. Only `\\/` and `\\u....` can spell part of
+        a method name in JSON, so other escapes (`\\n`, `\\"`) do not count."""
+        return ("discover" in line or "initialize" in line
+                or "\\/" in line or "\\u" in line)
 
     def on_client(self, msg: dict) -> tuple[str | None, list[dict] | None]:
         """Decide what to do with one parsed client message. Returns `(reply, forward)`:
@@ -105,11 +119,26 @@ class ClientEra:
         if method == DISCOVER_METHOD:
             return self._begin(msg)
         if method == "initialize":
+            mid = msg.get("id")
             with self._lock:     # the client chose the old era (or reconnected into it)
                 self.modern = False
-                self._pending = _UNSET
                 self._answer = None
+                if (self._pending is not _UNSET and self._adopted is _UNSET
+                        and mid is not None):
+                    # The client gave up waiting on its discover; the servers are already
+                    # in the middle of this same handshake (module docstring).
+                    self._adopted = mid
+                    self._drop_initialized = True
+                    return None, []
+                self._pending = _UNSET
+                self._adopted = _UNSET
+                self._drop_initialized = False
             return None, None
+        if method == "notifications/initialized" and self._drop_initialized:
+            with self._lock:
+                if self._drop_initialized:
+                    self._drop_initialized = False
+                    return None, []
         if not self.modern or not isinstance(method, str):
             return None, None
         if method == LISTEN_METHOD:
@@ -158,6 +187,11 @@ class ClientEra:
             if self._pending is _UNSET or not _same_id(msg.get("id"), self._pending):
                 return line
             self._pending = _UNSET
+            adopted, self._adopted = self._adopted, _UNSET
+            if adopted is not _UNSET:
+                # The client now waits on its `initialize`, not on the discover: the
+                # reply is already an initialize reply, so only the id changes.
+                return _dumps({**msg, "id": adopted})
             result = msg.get("result")
             if not isinstance(result, dict):
                 self.modern = False  # the client gets the error and falls back to initialize
@@ -167,17 +201,25 @@ class ClientEra:
         return _dumps({"jsonrpc": "2.0", "id": msg["id"], "result": answer})
 
 
+def server_request_reply(msg: dict) -> str:
+    """terse's own answer to a server's request in a modern session, which the client
+    would never answer: `ping` gets the empty result MCP requires, anything else -32601."""
+    mid = msg.get("id")
+    if msg.get("method") == "ping":
+        return _dumps({"jsonrpc": "2.0", "id": mid, "result": {}})
+    return _error(mid, -32601, SERVER_REQUEST_REFUSED_MESSAGE)
+
+
 def _strip_meta(msg: dict) -> dict | None:
-    """`msg` without the `io.modelcontextprotocol/*` keys in `params._meta` (and without
-    `_meta` if nothing else was in it), or None when it has none to strip."""
+    """`msg` without the request-envelope keys in `params._meta` (and without `_meta`
+    if nothing else was in it), or None when it has none to strip."""
     params = msg.get("params")
     if not isinstance(params, dict):
         return None
     meta = params.get("_meta")
-    if not isinstance(meta, dict) or not any(
-            isinstance(k, str) and k.startswith(META_PREFIX) for k in meta):
+    if not isinstance(meta, dict) or not any(k in ENVELOPE_KEYS for k in meta):
         return None
-    kept = {k: v for k, v in meta.items() if not k.startswith(META_PREFIX)}
+    kept = {k: v for k, v in meta.items() if k not in ENVELOPE_KEYS}
     new_params = {k: v for k, v in params.items() if k != "_meta"}
     if kept:
         new_params["_meta"] = kept
