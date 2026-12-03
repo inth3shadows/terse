@@ -13,6 +13,32 @@ fails that pull request until the section has moved.
 
 ## [Unreleased]
 
+### Added
+- `terse proxy` and the router serve clients on MCP 2026-07-28 (#600). Claude Code opens
+  every connection with `server/discover`; terse now answers it with a discover result
+  instead of -32601, so the session runs on the new protocol. The servers behind terse
+  still speak the `initialize` era: the discover becomes an `initialize` +
+  `notifications/initialized` and the reply is converted, so the format primer, the
+  per-session resets, the router's snapshot and the session ledger work as before. In
+  such a session terse strips the request-envelope keys (`io.modelcontextprotocol/`
+  protocolVersion, clientCapabilities, clientInfo) from each request's `_meta` (a Python
+  `mcp` 2.x server set up with `initialize` rejects them with -32600) and answers
+  `subscriptions/listen` with -32601. A server's own request is answered by terse, since a
+  2026-07-28 client never replies to one: `ping` with an empty result, anything else (such
+  as codegraph's `roots/list`) with -32601. The servers are told the client has no
+  capabilities, so roots, elicitation and sampling are not offered to them. Claude Code
+  waits about 3 s for the discover answer and then falls back to `initialize` on the same
+  connection; that first `initialize` is answered from the handshake terse already started
+  (no second `initialize` reaches the servers), so after a slow cold start the servers keep
+  no client capabilities and protocol 2025-11-25 for that session. A client that opens
+  with `initialize` is served exactly as before. Known limits: a server that speaks ONLY
+  2026-07-28 still cannot be proxied; a new-protocol request holding a number past double
+  range is forwarded with its envelope keys by either proxy (a strict server refuses that
+  request); if the servers' `initialize` fails after the client already fell back, the
+  client's `initialize` gets that error rather than a retry.
+
+## [0.51.1] - 2026-12-02
+
 ### Fixed
 - `terse proxy` and the router answer MCP 2026-07-28's `server/discover` with -32601
   themselves instead of forwarding it (#600). Claude Code sends that probe before
