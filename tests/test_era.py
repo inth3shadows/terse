@@ -456,3 +456,95 @@ def test_f9_an_old_era_line_that_only_names_discover_is_forwarded_byte_for_byte(
     _, _, sent = _run_single(tmp_path, monkeypatch, lines)
     out = [r["line"] for r in sent if r.get("hop") == "server_out"]
     assert out == lines
+
+
+# --- #603 review round 2 (ledger .review/feat-discover-modern.md) ---
+
+def _answered_era():
+    era = ClientEra()
+    era.on_client(DISCOVER)
+    era.reply(_line({"jsonrpc": "2.0", "id": "server-discover-probe-1", "result": INIT_RESULT}))
+    return era
+
+
+def test_r2_3_a_fallback_after_the_reply_landed_is_served_from_it():
+    era = _answered_era()
+    reply, forward = era.on_client({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                                    "params": {"protocolVersion": LEGACY_VERSION}})
+    assert forward == [] and not era.modern
+    assert json.loads(reply) == {"jsonrpc": "2.0", "id": 0, "result": INIT_RESULT}
+    assert era.on_client({"jsonrpc": "2.0", "method": "notifications/initialized"}) == (
+        None, [])
+    # Only the first one is a fallback; a later initialize is the client's own again.
+    assert era.on_client({"jsonrpc": "2.0", "id": 5, "method": "initialize"}) == (None, None)
+
+
+def test_r2_3_a_fallback_after_a_failed_handshake_is_forwarded():
+    era = ClientEra()
+    era.on_client(DISCOVER)
+    era.reply(_line({"jsonrpc": "2.0", "id": "server-discover-probe-1",
+                     "error": {"code": -32603, "message": "boom"}}))
+    assert era.on_client({"jsonrpc": "2.0", "id": 0, "method": "initialize"}) == (None, None)
+
+
+def test_r2_3_router_serves_a_late_fallback_without_a_second_initialize():
+    t0, t1 = _FakePeerTransport(), _FakePeerTransport()
+    peers = [Peer("a", t0, Interceptor(POL)), Peer("b", t1, Interceptor(POL))]
+    out = io.StringIO()
+    router = Router(peers, out, Lock(), broadcast_timeout=1000)
+    try:
+        router.route_client_line(_line(DISCOVER))
+        for i in (0, 1):
+            router.from_peer(i)(_line({"jsonrpc": "2.0", "id": f"terse-b0-{i}",
+                                       "result": INIT_RESULT}))
+        router.route_client_line(_line({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                                        "params": {"protocolVersion": LEGACY_VERSION}}))
+        router.route_client_line(_line({"jsonrpc": "2.0",
+                                        "method": "notifications/initialized"}))
+    finally:
+        router.close_senders()
+    got = [json.loads(ln) for ln in out.getvalue().splitlines() if ln.strip()]
+    assert [m["id"] for m in got] == ["server-discover-probe-1", 0]
+    assert got[1]["result"]["protocolVersion"] == LEGACY_VERSION
+    for t in (t0, t1):
+        assert _sent(t).count("initialize") == 1
+        assert _sent(t).count("notifications/initialized") == 1
+
+
+def _sent(t):
+    return [json.loads(ln).get("method") for ln in t.out.getvalue().splitlines() if ln.strip()]
+
+
+def test_r2_5_a_second_fallback_while_one_is_adopted_is_refused():
+    era = ClientEra()
+    era.on_client(DISCOVER)
+    assert era.on_client({"jsonrpc": "2.0", "id": 0, "method": "initialize"}) == (None, [])
+    reply, forward = era.on_client({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert forward == [] and json.loads(reply)["error"]["code"] == -32600
+    out = json.loads(era.reply(_line({"jsonrpc": "2.0", "id": "server-discover-probe-1",
+                                      "result": INIT_RESULT})))
+    assert out["id"] == 0                      # the adopted one still gets its answer
+
+
+def test_r2_1_a_long_float_still_reaches_the_server_without_the_envelope(tmp_path,
+                                                                       monkeypatch):
+    raw = ('{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fake.echo",'
+           '"arguments":{"x":3.14159265358979323846},"_meta":' + json.dumps(META) + '}}')
+    got, seen, _ = _run_single(tmp_path, monkeypatch, [DISCOVER, raw])
+    assert "result" in got[4], got[4]
+    assert all(not s["meta"] for s in seen)
+
+
+def test_r2_4_router_dispatches_an_inf_message_as_it_came():
+    t0, t1 = _FakePeerTransport(), _FakePeerTransport()
+    peers = [Peer("a", t0, Interceptor(POL)), Peer("b", t1, Interceptor(POL))]
+    router = Router(peers, io.StringIO(), Lock(), broadcast_timeout=1000)
+    raw = ('{"jsonrpc":"2.0","id":7,"method":"completion/complete","params":{"argument":'
+           '{"value":1e400},"_meta":' + json.dumps(META) + '}}')
+    try:
+        router.route_client_line(_line(DISCOVER))
+        router.route_client_line(raw)
+    finally:
+        router.close_senders()
+    lines = t0.out.getvalue().splitlines()
+    assert raw in lines and not any("Infinity" in ln for ln in lines)

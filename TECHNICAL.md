@@ -685,13 +685,19 @@ by the next patch (PyPI versions cannot be re-uploaded).
   id, no client capabilities) plus `notifications/initialized`, and the reply goes back
   as a discover result carrying the same instructions, so the primer, the per-session
   resets, the router's snapshot and the session ledger run through the one path they
-  already use. In such a session the `io.modelcontextprotocol/*` keys are stripped from
-  each request's `_meta` (a Python `mcp` 2.x server set up with `initialize` rejects
-  them), `subscriptions/listen` is answered -32601, and the router answers a server's
-  own request (e.g. `roots/list`) with -32601, since a 2026-07-28 client never replies
-  to one. If the downstream `initialize` fails, the error goes back as the discover's
-  answer and the client falls back to `initialize` as before. A server that speaks ONLY
-  2026-07-28 still cannot be proxied (it rejects the `initialize` terse sends).
+  already use. In such a session the request-envelope keys (`io.modelcontextprotocol/`
+  protocolVersion, clientCapabilities, clientInfo) are stripped from each request's
+  `_meta` (a Python `mcp` 2.x server set up with `initialize` rejects them),
+  `subscriptions/listen` is answered -32601, and both proxies answer a server's own
+  request themselves (`ping` with an empty result, anything else -32601), since a
+  2026-07-28 client never replies to one. Claude Code waits about 3 s for the discover
+  answer, then falls back to `initialize` on the same connection; that first
+  `initialize` is answered from the handshake terse already started, never forwarded, so
+  after a slow cold start the servers keep no client capabilities and protocol
+  2025-11-25. If the downstream `initialize` fails, the error goes back as the
+  discover's answer and the client's fallback `initialize` is forwarded as a fresh
+  attempt. A server that speaks ONLY 2026-07-28 still cannot be proxied (it rejects the
+  `initialize` terse sends).
   **Measured (`terse fluency`):** the "Claude Haiku 4.5" figure previously quoted here
   (96–100% paired, ~38% token saving, jointly attributed alongside Gemini 2.5 Flash and
   a DeepSeek alias-resolution figure of 83% bare / 100% with primer) predates the fix

@@ -20,14 +20,21 @@ fails that pull request until the section has moved.
   still speak the `initialize` era: the discover becomes an `initialize` +
   `notifications/initialized` and the reply is converted, so the format primer, the
   per-session resets, the router's snapshot and the session ledger work as before. In
-  such a session terse strips the `io.modelcontextprotocol/*` keys from each request's
-  `_meta` (a Python `mcp` 2.x server set up with `initialize` rejects them with -32600),
-  answers `subscriptions/listen` with -32601, and has the router answer a server's own
-  request (such as codegraph's `roots/list`) with -32601, since a 2026-07-28 client never
-  replies to one. The servers are told the client has no capabilities, so roots,
-  elicitation and sampling are not offered to them. A client that sends `initialize` is
-  served exactly as before. Known limit: a server that speaks ONLY 2026-07-28 still
-  cannot be proxied.
+  such a session terse strips the request-envelope keys (`io.modelcontextprotocol/`
+  protocolVersion, clientCapabilities, clientInfo) from each request's `_meta` (a Python
+  `mcp` 2.x server set up with `initialize` rejects them with -32600) and answers
+  `subscriptions/listen` with -32601. A server's own request is answered by terse, since a
+  2026-07-28 client never replies to one: `ping` with an empty result, anything else (such
+  as codegraph's `roots/list`) with -32601. The servers are told the client has no
+  capabilities, so roots, elicitation and sampling are not offered to them. Claude Code
+  waits about 3 s for the discover answer and then falls back to `initialize` on the same
+  connection; that first `initialize` is answered from the handshake terse already started
+  (no second `initialize` reaches the servers), so after a slow cold start the servers keep
+  no client capabilities and protocol 2025-11-25 for that session. A client that opens
+  with `initialize` is served exactly as before. Known limits: a server that speaks ONLY
+  2026-07-28 still cannot be proxied, and in the single proxy a new-protocol request
+  holding a number past double range is forwarded with its envelope keys (a strict server
+  refuses that request).
 
 ## [0.51.1] - 2026-12-02
 

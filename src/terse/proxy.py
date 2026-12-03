@@ -2966,6 +2966,12 @@ def run_proxy(
     downstream = transport.outbound()
     down_lock = Lock()
 
+    def answer_server(line: str) -> None:
+        try:
+            write_downstream(line)
+        except (OSError, ValueError):
+            pass            # the client left and the server's stdin is closed
+
     def write_downstream(line: str) -> None:
         """A line terse itself sends the server, logged as the era's."""
         record = (wire.stage("server_out", line, status="synthesized", origin="era",
@@ -3040,11 +3046,8 @@ def run_proxy(
                 the first is written downstream here, on this thread, so it reaches the
                 server before the line `pump` writes."""
                 try:
-                    # Faithful, because a stripped request is re-serialized: a value the
-                    # parse would not hold (`1e400`, a duplicate key) is forwarded as it
-                    # came, and a strict server then refuses that one request (F8).
-                    msg = transforms.loads_faithful(line)
-                except (ValueError, RecursionError):   # UnfaithfulJSON is a ValueError
+                    msg = json.loads(line)
+                except (ValueError, RecursionError):
                     return line
                 if not isinstance(msg, dict):
                     return line
@@ -3063,8 +3066,11 @@ def run_proxy(
                 if not forward:
                     return ""
                 try:
+                    # A stripped request is re-serialized, as the router re-serializes
+                    # every routed call: a float past double precision loses digits.
                     # allow_nan=False: a number past double range parsed to inf, which
-                    # would be written as the non-JSON `Infinity` (#603 review, F8).
+                    # would go out as the non-JSON `Infinity`; that one request is then
+                    # forwarded as it came, and a strict server refuses it (#603 review).
                     lines = [escape_surrogates(json.dumps(m, separators=(",", ":"),
                                                           ensure_ascii=False,
                                                           allow_nan=False))
@@ -3113,10 +3119,12 @@ def run_proxy(
                 if (isinstance(msg, dict) and isinstance(msg.get("method"), str)
                         and msg.get("id") is not None):
                     # A server's own request: a modern client never answers it (era.py).
-                    try:
-                        write_downstream(escape_surrogates(server_request_reply(msg)))
-                    except (OSError, ValueError):
-                        pass        # the client left and the server's stdin is closed
+                    # Answered from its own thread: `down_lock` can be held for a whole
+                    # HTTP round trip, or by a write into a full pipe, and this thread
+                    # must keep draining the server's output meanwhile (#603 review).
+                    Thread(target=answer_server,
+                           args=(escape_surrogates(server_request_reply(msg)),),
+                           daemon=True).start()
                     return SWALLOW
             out = inter.transform_response(line)
             if out is SWALLOW:

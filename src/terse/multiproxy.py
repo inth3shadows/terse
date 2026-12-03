@@ -1126,8 +1126,16 @@ class Router:
         if forward is None:
             self._dispatch_one(msg, line)
             return
-        for m in forward:
-            self._dispatch_one(m, json.dumps(m, separators=(",", ":"), ensure_ascii=False))
+        try:
+            # allow_nan=False: a number past double range parsed to inf would go out as
+            # the non-JSON `Infinity`; that message is then dispatched as it came.
+            lines = [json.dumps(m, separators=(",", ":"), ensure_ascii=False,
+                                allow_nan=False) for m in forward]
+        except ValueError:
+            self._dispatch_one(msg, line)
+            return
+        for m, ln in zip(forward, lines, strict=True):
+            self._dispatch_one(m, ln)
 
     def _dispatch_one(self, msg: dict, line: str) -> None:
         method, mid = msg.get("method"), msg.get("id")

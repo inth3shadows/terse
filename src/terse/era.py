@@ -13,9 +13,13 @@ ledger all run through the one `initialize` path they already use:
 - Claude Code waits about 3 s for the discover answer, then gives up and sends
   `initialize` on the same connection (verified on 2.1.335 with a 12 s and a 40 s
   delay). A cold start (no router snapshot, a slow server) takes longer than that. The
-  `initialize` the servers already received is then adopted: the client's `initialize`
-  is not forwarded, its reply is the pending one under the client's id, and the
-  client's `notifications/initialized` is dropped, since the servers already got one.
+  first client `initialize` after a discover is therefore never forwarded: the servers
+  are already in (or done with) the handshake terse started, so that `initialize` gets
+  the servers' reply under the client's id, as soon as it is in, and the client's
+  `notifications/initialized` is dropped. This holds whether the reply lands before or
+  after the client's `initialize` is read. The servers keep what terse told them: no
+  client capabilities and protocol 2025-11-25, whatever the `initialize` asked for. If
+  the servers' reply was an error, the `initialize` is forwarded as a fresh attempt.
 - In a modern session, the request-envelope keys (`io.modelcontextprotocol/`
   protocolVersion, clientCapabilities, clientInfo) are stripped from each request's
   `params._meta`: a Python `mcp` 2.x server whose connection began with `initialize`
@@ -53,6 +57,7 @@ LISTEN_REFUSED_MESSAGE = ("Method not found: subscriptions/listen (terse sends "
 SERVER_REQUEST_REFUSED_MESSAGE = ("the client speaks MCP 2026-07-28, which has no "
                                   "server-to-client requests (terse)")
 DISCOVER_BUSY_MESSAGE = "server/discover is already in progress on this connection"
+INITIALIZE_BUSY_MESSAGE = "initialize is already in progress on this connection"
 _DEFAULT_CLIENT_INFO = {"name": "mcp-client", "version": "0"}
 _UNSET: Any = object()
 
@@ -99,6 +104,8 @@ class ClientEra:
         self.modern = False
         self._pending: Any = _UNSET      # id of the discover now being answered
         self._adopted: Any = _UNSET      # id of a fallback initialize that takes its reply
+        self._fallback_open = False      # the next client initialize is a fallback
+        self._init_reply: dict | None = None   # the servers' reply to terse's initialize
         self._drop_initialized = False   # the client's own `initialized` is a duplicate
         self._answer: dict | None = None
 
@@ -106,7 +113,9 @@ class ClientEra:
     def concerns(line: str) -> bool:
         """Cheap pre-check for a raw client line in an old-era session: False means
         `on_client` would leave it alone. Only `\\/` and `\\u....` can spell part of
-        a method name in JSON, so other escapes (`\\n`, `\\"`) do not count."""
+        a method name in JSON, so other escapes (`\\n`, `\\"`) do not count. It may
+        say True for a line that needs nothing (an escaped backslash before `u`), never
+        False for one that does."""
         return ("discover" in line or "initialize" in line
                 or "\\/" in line or "\\u" in line)
 
@@ -120,18 +129,23 @@ class ClientEra:
             return self._begin(msg)
         if method == "initialize":
             mid = msg.get("id")
-            with self._lock:     # the client chose the old era (or reconnected into it)
+            with self._lock:     # the client chose the old era (or fell back to it)
                 self.modern = False
                 self._answer = None
-                if (self._pending is not _UNSET and self._adopted is _UNSET
-                        and mid is not None):
-                    # The client gave up waiting on its discover; the servers are already
-                    # in the middle of this same handshake (module docstring).
-                    self._adopted = mid
+                if self._fallback_open and mid is not None:
+                    self._fallback_open = False
                     self._drop_initialized = True
-                    return None, []
+                    if self._pending is not _UNSET:
+                        self._adopted = mid      # answered when the reply comes in
+                        return None, []
+                    if self._init_reply is not None:
+                        return _dumps({**self._init_reply, "id": mid}), []
+                if self._adopted is not _UNSET and mid is not None:
+                    return _error(mid, -32600, INITIALIZE_BUSY_MESSAGE), []
                 self._pending = _UNSET
                 self._adopted = _UNSET
+                self._fallback_open = False
+                self._init_reply = None
                 self._drop_initialized = False
             return None, None
         if method == "notifications/initialized" and self._drop_initialized:
@@ -161,6 +175,8 @@ class ClientEra:
                 return _error(mid, -32600, DISCOVER_BUSY_MESSAGE), []
             self._pending = mid
             self.modern = True
+            self._fallback_open = True
+            self._init_reply = None
         params = msg.get("params")
         meta = params.get("_meta") if isinstance(params, dict) else None
         info = meta.get(META_PREFIX + "clientInfo") if isinstance(meta, dict) else None
@@ -188,13 +204,19 @@ class ClientEra:
                 return line
             self._pending = _UNSET
             adopted, self._adopted = self._adopted, _UNSET
+            result = msg.get("result")
+            if isinstance(result, dict):
+                self._init_reply = {k: v for k, v in msg.items() if k != "id"}
+            else:
+                # The client gets the error and falls back; that initialize is a fresh
+                # attempt, so it is forwarded.
+                self._fallback_open = False
+                self.modern = False
             if adopted is not _UNSET:
                 # The client now waits on its `initialize`, not on the discover: the
                 # reply is already an initialize reply, so only the id changes.
                 return _dumps({**msg, "id": adopted})
-            result = msg.get("result")
             if not isinstance(result, dict):
-                self.modern = False  # the client gets the error and falls back to initialize
                 return line
             self._answer = discover_result(result)
             answer = self._answer
