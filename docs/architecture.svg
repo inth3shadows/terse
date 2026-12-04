@@ -12,147 +12,147 @@
 <!-- scripts/bench/ -->
 <g id="node1" class="node">
 <title>scripts/bench/</title>
-<path fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1" d="M579.15,-181C579.15,-181 497.1,-181 497.1,-181 491.1,-181 485.1,-175 485.1,-169 485.1,-169 485.1,-157 485.1,-157 485.1,-151 491.1,-145 497.1,-145 497.1,-145 579.15,-145 579.15,-145 585.15,-145 591.15,-151 591.15,-157 591.15,-157 591.15,-169 591.15,-169 591.15,-175 585.15,-181 579.15,-181"/>
+<path fill="#f8fafc" stroke="#7b8794" stroke-width="1.1" d="M579.15,-181C579.15,-181 497.1,-181 497.1,-181 491.1,-181 485.1,-175 485.1,-169 485.1,-169 485.1,-157 485.1,-157 485.1,-151 491.1,-145 497.1,-145 497.1,-145 579.15,-145 579.15,-145 585.15,-145 591.15,-151 591.15,-157 591.15,-157 591.15,-169 591.15,-169 591.15,-175 585.15,-181 579.15,-181"/>
 <text xml:space="preserve" text-anchor="middle" x="538.12" y="-159.3" font-family="Helvetica,sans-Serif" font-size="11.00" fill="#334155">scripts/bench/</text>
 </g>
 <!-- src/terse/ -->
 <g id="node2" class="node">
 <title>src/terse/</title>
-<path fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1" d="M778.2,-166C778.2,-166 720.9,-166 720.9,-166 714.9,-166 708.9,-160 708.9,-154 708.9,-154 708.9,-142 708.9,-142 708.9,-136 714.9,-130 720.9,-130 720.9,-130 778.2,-130 778.2,-130 784.2,-130 790.2,-136 790.2,-142 790.2,-142 790.2,-154 790.2,-154 790.2,-160 784.2,-166 778.2,-166"/>
+<path fill="#f8fafc" stroke="#7b8794" stroke-width="1.1" d="M778.2,-166C778.2,-166 720.9,-166 720.9,-166 714.9,-166 708.9,-160 708.9,-154 708.9,-154 708.9,-142 708.9,-142 708.9,-136 714.9,-130 720.9,-130 720.9,-130 778.2,-130 778.2,-130 784.2,-130 790.2,-136 790.2,-142 790.2,-142 790.2,-154 790.2,-154 790.2,-160 784.2,-166 778.2,-166"/>
 <text xml:space="preserve" text-anchor="middle" x="749.55" y="-144.3" font-family="Helvetica,sans-Serif" font-size="11.00" fill="#334155">src/terse/</text>
 </g>
 <!-- scripts/bench/&#45;&gt;src/terse/ -->
 <g id="edge1" class="edge">
 <title>scripts/bench/&#45;&gt;src/terse/</title>
-<path fill="none" stroke="#94a3b8" d="M591.59,-155.64C622.23,-151.34 654.9,-146.75 654.9,-146.75 654.9,-146.75 681.9,-146.75 681.9,-146.75 681.9,-146.75 690.33,-146.91 701.2,-147.11"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="701.07,-149.21 707.11,-147.22 701.15,-145.01 701.07,-149.21"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M591.59,-155.64C622.23,-151.34 654.9,-146.75 654.9,-146.75 654.9,-146.75 681.9,-146.75 681.9,-146.75 681.9,-146.75 690.17,-146.91 700.89,-147.11"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="700.77,-149.2 706.81,-147.22 700.85,-145 700.77,-149.2"/>
 <text xml:space="preserve" text-anchor="middle" x="668.4" y="-150.7" font-family="Times,serif" font-size="14.00">26</text>
 </g>
 <!-- src/terse/&#45;&gt;scripts/bench/ -->
 <g id="edge11" class="edge">
 <title>src/terse/&#45;&gt;scripts/bench/</title>
-<path fill="none" stroke="#94a3b8" d="M708.63,-158.78C694.43,-162.62 681.9,-166 681.9,-166 681.9,-166 654.9,-166 654.9,-166 654.9,-166 627.13,-165.28 598.79,-164.55"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="599.16,-162.45 593.11,-164.4 599.05,-166.65 599.16,-162.45"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M708.63,-158.78C694.43,-162.62 681.9,-166 681.9,-166 681.9,-166 654.9,-166 654.9,-166 654.9,-166 627.37,-165.29 599.15,-164.56"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="599.46,-162.46 593.41,-164.41 599.35,-166.66 599.46,-162.46"/>
 <text xml:space="preserve" text-anchor="middle" x="668.4" y="-169.95" font-family="Times,serif" font-size="14.00">1</text>
 </g>
 <!-- src/terse/fluency/ -->
 <g id="node8" class="node">
 <title>src/terse/fluency/</title>
-<path fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1" d="M975,-66C975,-66 874.2,-66 874.2,-66 868.2,-66 862.2,-60 862.2,-54 862.2,-54 862.2,-42 862.2,-42 862.2,-36 868.2,-30 874.2,-30 874.2,-30 975,-30 975,-30 981,-30 987,-36 987,-42 987,-42 987,-54 987,-54 987,-60 981,-66 975,-66"/>
+<path fill="#f8fafc" stroke="#7b8794" stroke-width="1.1" d="M975,-66C975,-66 874.2,-66 874.2,-66 868.2,-66 862.2,-60 862.2,-54 862.2,-54 862.2,-42 862.2,-42 862.2,-36 868.2,-30 874.2,-30 874.2,-30 975,-30 975,-30 981,-30 987,-36 987,-42 987,-42 987,-54 987,-54 987,-60 981,-66 975,-66"/>
 <text xml:space="preserve" text-anchor="middle" x="924.6" y="-44.3" font-family="Helvetica,sans-Serif" font-size="11.00" fill="#334155">src/terse/fluency/</text>
 </g>
 <!-- src/terse/&#45;&gt;src/terse/fluency/ -->
 <g id="edge9" class="edge">
 <title>src/terse/&#45;&gt;src/terse/fluency/</title>
-<path fill="none" stroke="#94a3b8" d="M789.41,-129.64C811.66,-119.12 835.2,-108 835.2,-108 835.2,-108 865.54,-87.41 890.67,-70.35"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="891.56,-72.29 895.34,-67.18 889.2,-68.81 891.56,-72.29"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M789.41,-129.64C811.66,-119.12 835.2,-108 835.2,-108 835.2,-108 865.28,-87.58 890.35,-70.57"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="891.31,-72.46 895.09,-67.35 888.95,-68.98 891.31,-72.46"/>
 <text xml:space="preserve" text-anchor="middle" x="826.2" y="-119.6" font-family="Times,serif" font-size="14.00">24</text>
 </g>
 <!-- scripts/bench/cost_per_task/ -->
 <g id="node3" class="node">
 <title>scripts/bench/cost_per_task/</title>
-<path fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1" d="M172.8,-235C172.8,-235 12,-235 12,-235 6,-235 0,-229 0,-223 0,-223 0,-211 0,-211 0,-205 6,-199 12,-199 12,-199 172.8,-199 172.8,-199 178.8,-199 184.8,-205 184.8,-211 184.8,-211 184.8,-223 184.8,-223 184.8,-229 178.8,-235 172.8,-235"/>
+<path fill="#f8fafc" stroke="#7b8794" stroke-width="1.1" d="M172.8,-235C172.8,-235 12,-235 12,-235 6,-235 0,-229 0,-223 0,-223 0,-211 0,-211 0,-205 6,-199 12,-199 12,-199 172.8,-199 172.8,-199 178.8,-199 184.8,-205 184.8,-211 184.8,-211 184.8,-223 184.8,-223 184.8,-229 178.8,-235 172.8,-235"/>
 <text xml:space="preserve" text-anchor="middle" x="92.4" y="-213.3" font-family="Helvetica,sans-Serif" font-size="11.00" fill="#334155">scripts/bench/cost_per_task/</text>
 </g>
 <!-- scripts/bench/cost_per_task/&#45;&gt;src/terse/ -->
 <g id="edge2" class="edge">
 <title>scripts/bench/cost_per_task/&#45;&gt;src/terse/</title>
-<path fill="none" stroke="#94a3b8" d="M185,-233.02C218.25,-238.83 247.8,-244 247.8,-244 247.8,-244 385.35,-244 385.35,-244 385.35,-244 627.9,-235 627.9,-235 627.9,-235 681.9,-209 681.9,-209 681.9,-209 704.48,-188.34 723.35,-171.06"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="724.43,-172.92 727.44,-167.32 721.59,-169.83 724.43,-172.92"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M185,-233.02C218.25,-238.83 247.8,-244 247.8,-244 247.8,-244 385.35,-244 385.35,-244 385.35,-244 627.9,-235 627.9,-235 627.9,-235 681.9,-209 681.9,-209 681.9,-209 704.09,-188.69 722.86,-171.51"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="724.2,-173.13 727.21,-167.53 721.37,-170.03 724.2,-173.13"/>
 <text xml:space="preserve" text-anchor="middle" x="416.85" y="-246.95" font-family="Times,serif" font-size="14.00">6</text>
 </g>
 <!-- tests/ -->
 <g id="node4" class="node">
 <title>tests/</title>
-<path fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1" stroke-dasharray="5,2" d="M334.72,-143C334.72,-143 298.42,-143 298.42,-143 292.42,-143 286.42,-137 286.42,-131 286.42,-131 286.42,-119 286.42,-119 286.42,-113 292.42,-107 298.42,-107 298.42,-107 334.72,-107 334.72,-107 340.72,-107 346.72,-113 346.72,-119 346.72,-119 346.72,-131 346.72,-131 346.72,-137 340.72,-143 334.72,-143"/>
+<path fill="#f8fafc" stroke="#7b8794" stroke-width="1.1" stroke-dasharray="5,2" d="M334.72,-143C334.72,-143 298.42,-143 298.42,-143 292.42,-143 286.42,-137 286.42,-131 286.42,-131 286.42,-119 286.42,-119 286.42,-113 292.42,-107 298.42,-107 298.42,-107 334.72,-107 334.72,-107 340.72,-107 346.72,-113 346.72,-119 346.72,-119 346.72,-131 346.72,-131 346.72,-137 340.72,-143 334.72,-143"/>
 <text xml:space="preserve" text-anchor="middle" x="316.57" y="-121.3" font-family="Helvetica,sans-Serif" font-size="11.00" fill="#334155">tests/</text>
 </g>
 <!-- scripts/bench/cost_per_task/&#45;&gt;tests/ -->
 <g id="edge3" class="edge">
 <title>scripts/bench/cost_per_task/&#45;&gt;tests/</title>
-<path fill="none" stroke="#94a3b8" d="M138.09,-198.49C179.61,-181.3 240.66,-156.02 279.25,-140.04"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="280.05,-141.99 284.79,-137.75 278.44,-138.1 280.05,-141.99"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M138.09,-198.49C179.61,-181.3 240.66,-156.02 279.25,-140.04"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="279.77,-142.1 284.51,-137.87 278.16,-138.22 279.77,-142.1"/>
 <text xml:space="preserve" text-anchor="middle" x="216.3" y="-169.44" font-family="Times,serif" font-size="14.00">2</text>
 </g>
 <!-- tests/&#45;&gt;scripts/bench/ -->
 <g id="edge12" class="edge">
 <title>tests/&#45;&gt;scripts/bench/</title>
-<path fill="none" stroke="#94a3b8" d="M347.18,-130.12C380.49,-135.89 435.44,-145.4 477.69,-152.71"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="477.13,-154.75 483.4,-153.7 477.84,-150.61 477.13,-154.75"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M347.18,-130.12C380.42,-135.88 435.21,-145.36 477.43,-152.67"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="476.83,-154.69 483.1,-153.65 477.54,-150.56 476.83,-154.69"/>
 <text xml:space="preserve" text-anchor="middle" x="416.85" y="-146.81" font-family="Times,serif" font-size="14.00">9</text>
 </g>
 <!-- tests/&#45;&gt;src/terse/ -->
 <g id="edge13" class="edge">
 <title>tests/&#45;&gt;src/terse/</title>
-<path fill="none" stroke="#94a3b8" d="M347.25,-122.9C385.83,-120.17 448.35,-115.75 448.35,-115.75 448.35,-115.75 627.9,-115.75 627.9,-115.75 627.9,-115.75 667.45,-126.32 701.26,-135.36"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="700.57,-137.35 706.91,-136.87 701.66,-133.29 700.57,-137.35"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M347.25,-122.9C385.83,-120.17 448.35,-115.75 448.35,-115.75 448.35,-115.75 627.9,-115.75 627.9,-115.75 627.9,-115.75 667.12,-126.23 700.84,-135.25"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="700.28,-137.27 706.62,-136.79 701.37,-133.21 700.28,-137.27"/>
 <text xml:space="preserve" text-anchor="middle" x="538.12" y="-119.7" font-family="Times,serif" font-size="14.00">4462</text>
 </g>
 <!-- tests/&#45;&gt;src/terse/fluency/ -->
 <g id="edge14" class="edge">
 <title>tests/&#45;&gt;src/terse/fluency/</title>
-<path fill="none" stroke="#94a3b8" d="M336.87,-106.56C373.25,-71.78 448.35,0 448.35,0 448.35,0 627.9,0 627.9,0 627.9,0 767.36,-22.64 854.73,-36.82"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="854.22,-38.86 860.48,-37.75 854.89,-34.72 854.22,-38.86"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M336.87,-106.56C373.25,-71.78 448.35,0 448.35,0 448.35,0 627.9,0 627.9,0 627.9,0 767.08,-22.59 854.47,-36.78"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="853.92,-38.82 860.18,-37.71 854.59,-34.67 853.92,-38.82"/>
 <text xml:space="preserve" text-anchor="middle" x="668.4" y="-12.51" font-family="Times,serif" font-size="14.00">175</text>
 </g>
 <!-- scripts/bench/mcp_servers/ -->
 <g id="node5" class="node">
 <title>scripts/bench/mcp_servers/</title>
-<path fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1" d="M615.9,-360C615.9,-360 460.35,-360 460.35,-360 454.35,-360 448.35,-354 448.35,-348 448.35,-348 448.35,-336 448.35,-336 448.35,-330 454.35,-324 460.35,-324 460.35,-324 615.9,-324 615.9,-324 621.9,-324 627.9,-330 627.9,-336 627.9,-336 627.9,-348 627.9,-348 627.9,-354 621.9,-360 615.9,-360"/>
+<path fill="#f8fafc" stroke="#7b8794" stroke-width="1.1" d="M615.9,-360C615.9,-360 460.35,-360 460.35,-360 454.35,-360 448.35,-354 448.35,-348 448.35,-348 448.35,-336 448.35,-336 448.35,-330 454.35,-324 460.35,-324 460.35,-324 615.9,-324 615.9,-324 621.9,-324 627.9,-330 627.9,-336 627.9,-336 627.9,-348 627.9,-348 627.9,-354 621.9,-360 615.9,-360"/>
 <text xml:space="preserve" text-anchor="middle" x="538.12" y="-338.3" font-family="Helvetica,sans-Serif" font-size="11.00" fill="#334155">scripts/bench/mcp_servers/</text>
 </g>
 <!-- scripts/bench/mcp_servers/&#45;&gt;src/terse/ -->
 <g id="edge4" class="edge">
 <title>scripts/bench/mcp_servers/&#45;&gt;src/terse/</title>
-<path fill="none" stroke="#94a3b8" d="M610.51,-323.5C646.21,-314.25 681.9,-305 681.9,-305 681.9,-305 719.11,-217.36 737.92,-173.04"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="739.77,-174.05 740.18,-167.71 735.9,-172.41 739.77,-174.05"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M610.51,-323.5C646.21,-314.25 681.9,-305 681.9,-305 681.9,-305 718.95,-217.72 737.8,-173.31"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="739.65,-174.33 740.06,-167.99 735.79,-172.69 739.65,-174.33"/>
 <text xml:space="preserve" text-anchor="middle" x="668.4" y="-315.15" font-family="Times,serif" font-size="14.00">6</text>
 </g>
 <!-- scripts/bench/tests/ -->
 <g id="node6" class="node">
 <title>scripts/bench/tests/</title>
-<path fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1" stroke-dasharray="5,2" d="M373.35,-231C373.35,-231 259.8,-231 259.8,-231 253.8,-231 247.8,-225 247.8,-219 247.8,-219 247.8,-207 247.8,-207 247.8,-201 253.8,-195 259.8,-195 259.8,-195 373.35,-195 373.35,-195 379.35,-195 385.35,-201 385.35,-207 385.35,-207 385.35,-219 385.35,-219 385.35,-225 379.35,-231 373.35,-231"/>
+<path fill="#f8fafc" stroke="#7b8794" stroke-width="1.1" stroke-dasharray="5,2" d="M373.35,-231C373.35,-231 259.8,-231 259.8,-231 253.8,-231 247.8,-225 247.8,-219 247.8,-219 247.8,-207 247.8,-207 247.8,-201 253.8,-195 259.8,-195 259.8,-195 373.35,-195 373.35,-195 379.35,-195 385.35,-201 385.35,-207 385.35,-207 385.35,-219 385.35,-219 385.35,-225 379.35,-231 373.35,-231"/>
 <text xml:space="preserve" text-anchor="middle" x="316.57" y="-209.3" font-family="Helvetica,sans-Serif" font-size="11.00" fill="#334155">scripts/bench/tests/</text>
 </g>
 <!-- scripts/bench/tests/&#45;&gt;scripts/bench/ -->
 <g id="edge6" class="edge">
 <title>scripts/bench/tests/&#45;&gt;scripts/bench/</title>
-<path fill="none" stroke="#94a3b8" d="M385.84,-197.45C415.2,-190.77 449.2,-183.02 477.53,-176.57"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="477.74,-178.68 483.12,-175.3 476.81,-174.58 477.74,-178.68"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M385.84,-197.45C415.07,-190.8 448.91,-183.09 477.17,-176.65"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="477.45,-178.75 482.83,-175.37 476.51,-174.65 477.45,-178.75"/>
 <text xml:space="preserve" text-anchor="middle" x="416.85" y="-194.94" font-family="Times,serif" font-size="14.00">1</text>
 </g>
 <!-- scripts/bench/tests/&#45;&gt;src/terse/ -->
 <g id="edge5" class="edge">
 <title>scripts/bench/tests/&#45;&gt;src/terse/</title>
-<path fill="none" stroke="#94a3b8" d="M385.7,-213.72C400.77,-213.88 412.35,-214 412.35,-214 412.35,-214 421.35,-214 421.35,-214 421.35,-214 681.9,-189 681.9,-189 681.9,-189 696.78,-179.85 712.47,-170.19"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="713.43,-172.07 717.44,-167.13 711.23,-168.49 713.43,-172.07"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M385.7,-213.72C400.77,-213.88 412.35,-214 412.35,-214 412.35,-214 421.35,-214 421.35,-214 421.35,-214 681.9,-189 681.9,-189 681.9,-189 696.78,-179.85 712.47,-170.19"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="713.18,-172.23 717.19,-167.29 710.98,-168.65 713.18,-172.23"/>
 <text xml:space="preserve" text-anchor="middle" x="538.12" y="-215.35" font-family="Times,serif" font-size="14.00">11</text>
 </g>
 <!-- scripts/ -->
 <g id="node7" class="node">
 <title>scripts/</title>
-<path fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1" d="M560.77,-49C560.77,-49 515.47,-49 515.47,-49 509.47,-49 503.47,-43 503.47,-37 503.47,-37 503.47,-25 503.47,-25 503.47,-19 509.47,-13 515.47,-13 515.47,-13 560.77,-13 560.77,-13 566.77,-13 572.77,-19 572.77,-25 572.77,-25 572.77,-37 572.77,-37 572.77,-43 566.77,-49 560.77,-49"/>
+<path fill="#f8fafc" stroke="#7b8794" stroke-width="1.1" d="M560.77,-49C560.77,-49 515.47,-49 515.47,-49 509.47,-49 503.47,-43 503.47,-37 503.47,-37 503.47,-25 503.47,-25 503.47,-19 509.47,-13 515.47,-13 515.47,-13 560.77,-13 560.77,-13 566.77,-13 572.77,-19 572.77,-25 572.77,-25 572.77,-37 572.77,-37 572.77,-43 566.77,-49 560.77,-49"/>
 <text xml:space="preserve" text-anchor="middle" x="538.12" y="-27.3" font-family="Helvetica,sans-Serif" font-size="11.00" fill="#334155">scripts/</text>
 </g>
 <!-- scripts/&#45;&gt;src/terse/ -->
 <g id="edge7" class="edge">
 <title>scripts/&#45;&gt;src/terse/</title>
-<path fill="none" stroke="#94a3b8" d="M573.32,-40.04C615.56,-51.21 681.9,-68.75 681.9,-68.75 681.9,-68.75 708.67,-100.58 728.28,-123.9"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="726.65,-125.22 732.12,-128.46 729.86,-122.52 726.65,-125.22"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M573.32,-40.04C615.56,-51.21 681.9,-68.75 681.9,-68.75 681.9,-68.75 708.67,-100.58 728.28,-123.9"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="726.45,-124.99 731.92,-128.23 729.67,-122.29 726.45,-124.99"/>
 <text xml:space="preserve" text-anchor="middle" x="668.4" y="-72.7" font-family="Times,serif" font-size="14.00">8</text>
 </g>
 <!-- scripts/&#45;&gt;src/terse/fluency/ -->
 <g id="edge8" class="edge">
 <title>scripts/&#45;&gt;src/terse/fluency/</title>
-<path fill="none" stroke="#94a3b8" d="M573.24,-32.51C636.22,-35.29 771.83,-41.29 854.64,-44.95"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="854.39,-47.04 860.48,-45.21 854.58,-42.85 854.39,-47.04"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M573.24,-32.51C636.22,-35.29 771.83,-41.29 854.64,-44.95"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="854.09,-47.03 860.18,-45.2 854.27,-42.83 854.09,-47.03"/>
 <text xml:space="preserve" text-anchor="middle" x="749.55" y="-45.97" font-family="Times,serif" font-size="14.00">1</text>
 </g>
 <!-- src/terse/fluency/&#45;&gt;src/terse/ -->
 <g id="edge10" class="edge">
 <title>src/terse/fluency/&#45;&gt;src/terse/</title>
-<path fill="none" stroke="#94a3b8" d="M870.09,-66.48C843.59,-75.63 817.2,-84.75 817.2,-84.75 817.2,-84.75 794.07,-106.7 775.06,-124.74"/>
-<polygon fill="#94a3b8" stroke="#94a3b8" points="773.83,-123.01 770.93,-128.66 776.72,-126.06 773.83,-123.01"/>
+<path fill="none" stroke="#64748b" stroke-width="1.2" d="M870.09,-66.48C843.59,-75.63 817.2,-84.75 817.2,-84.75 817.2,-84.75 794.07,-106.7 775.06,-124.74"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.2" points="774.05,-122.8 771.15,-128.46 776.94,-125.85 774.05,-122.8"/>
 <text xml:space="preserve" text-anchor="middle" x="826.2" y="-88.7" font-family="Times,serif" font-size="14.00">26</text>
 </g>
 </g>
