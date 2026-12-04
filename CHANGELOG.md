@@ -13,6 +13,10 @@ fails that pull request until the section has moved.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.52.1] - 2026-12-03
+
 ### Fixed
 - Tools that declare an `outputSchema` no longer fail in Claude Code behind terse (#605).
   Since v0.52.0 Claude Code 2.1.335 checks `structuredContent` against the schema, and the
