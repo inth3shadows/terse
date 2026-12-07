@@ -315,7 +315,8 @@ def test_initialize_broadcast_merges_once(tmp_path):
     # both servers actually reached: http proven via its request log, gh via the
     # marker capability its fake sets specifically for this (see fake_mcp_server.py)
     assert reached_http
-    assert result["capabilities"] == {"http_peer": True, "stdio_peer": True}
+    assert result["capabilities"] == {"http_peer": True, "stdio_peer": True,
+                                      "tools": {"listChanged": True}}
     assert result["serverInfo"] == {"name": "terse", "version": __version__}
 
 
@@ -410,7 +411,8 @@ def test_dead_peer_does_not_wedge_broadcast_or_live_routed_calls(tmp_path, capsy
 
     msgs = {m["id"]: m for m in _lines(cout)}
     assert 1 in msgs                                     # merged reply still went out
-    assert msgs[1]["result"]["capabilities"] == {"stdio_peer": True}  # only the live peer's
+    assert msgs[1]["result"]["capabilities"] == {
+        "stdio_peer": True, "tools": {"listChanged": True}}
     assert 2 in msgs                                     # the live peer still serves routed calls
     # Block 0 is the lazy router primer (#212), attached to the session's first
     # terse-marked result; the payload follows it.
@@ -3104,15 +3106,24 @@ for line in sys.stdin:
     if method == "initialize":
         if mode == "hang" and generation > 1:
             continue
+        if mode == "slow" and generation > 1:
+            time.sleep(0.15)
+        if mode == "noisy" and generation > 1:
+            print(json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}),
+                  flush=True)
         result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
                   "serverInfo": {"name": "restart-test", "version": "1"}}
     elif method == "notifications/initialized":
         initialized = True
         continue
     elif method == "tools/list":
+        if mode == "prompts":
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
+                              "error": {"code": -32601, "message": "no tools"}}), flush=True)
+            continue
         result = {"tools": [{"name": "lookup", "description":
                   str(generation) if mode == "changed" else "stable"}]}
-    elif method == "tools/call":
+    elif method in ("tools/call", "prompts/get"):
         if generation == 1 or mode == "die-again":
             sys.exit(17)
         assert initialized, "call arrived before initialized replay"
@@ -3125,11 +3136,12 @@ for line in sys.stdin:
 '''
 
 
-def _restart_session(tmp_path, monkeypatch, mode, drive, *, routed_timeout=None):
+def _restart_session(tmp_path, monkeypatch, mode, drive, *, routed_timeout=None,
+                     snapshot=False):
     import terse.multiproxy as mp
 
-    monkeypatch.setattr(mp, "RESTART_BACKOFF", 0.06, raising=False)
-    monkeypatch.setattr(mp, "RESTART_TIMEOUT", 0.3, raising=False)
+    monkeypatch.setattr(mp, "RESTART_BACKOFF", 0.06)
+    monkeypatch.setattr(mp, "RESTART_TIMEOUT", 0.3)
     script = tmp_path / "peer.py"
     script.write_text(_RESTART_PEER)
     cfg = _write_config(tmp_path, [{
@@ -3139,6 +3151,16 @@ def _restart_session(tmp_path, monkeypatch, mode, drive, *, routed_timeout=None)
     out = io.StringIO()
     params = {"protocolVersion": "2024-11-05", "capabilities": {},
               "clientInfo": {"name": "restart-test", "version": "1"}}
+    if snapshot:
+        specs = mp.load_multi_config(str(cfg))
+        scope = mp.snapshot_scope(specs)
+        mp.RouterSnapshot(mp.router_snapshot_path(str(cfg), scope),
+                          mp.peers_fingerprint(specs, scope)).save({
+            "initialize": {"kb": {"result": {
+                "protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}}}}},
+            "tools/list": {"kb": {"result": {
+                "tools": [{"name": "lookup", "description": "stable"}]}}},
+        }, params["protocolVersion"])
 
     def request(mid, method, params=None):
         return json.dumps({"jsonrpc": "2.0", "id": mid, "method": method,
@@ -3168,7 +3190,8 @@ def _restart_session(tmp_path, monkeypatch, mode, drive, *, routed_timeout=None)
     return _lines(out), starts, sent, params
 
 
-@pytest.mark.parametrize("mode,changed", [("stable", False), ("changed", True)])
+@pytest.mark.parametrize("mode,changed", [("stable", False), ("changed", True),
+                                         ("noisy", False)])
 def test_610_calls_two_and_three_recover_with_one_private_handshake(tmp_path, monkeypatch,
                                                                    mode, changed):
     def drive(request, answer, out):
@@ -3240,3 +3263,118 @@ def test_610_restart_handshake_is_bounded_and_never_double_answers(tmp_path, mon
                                          routed_timeout=routed_timeout)
     assert len(starts) == 2
     assert [m["id"] for m in msgs if "id" in m] == [1, 10, 11]
+
+
+def test_610_restart_does_not_revive_an_old_broadcast_obligation():
+    router, out, _, _ = _dead_peer_router()
+    try:
+        router.peer_exited(1)
+        router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"}))
+        # A restart finishes while peer 0 still owes its reply to this old broadcast.
+        router._exited_peers.discard(1)
+        router.from_peer(0)(json.dumps({"jsonrpc": "2.0", "id": "terse-b0-0", "result": {}}))
+        assert [m["id"] for m in _lines(out)] == [9]
+    finally:
+        router.cancel_timers()
+        router.close_senders()
+
+
+def test_610_a_prompts_only_peer_can_restart(tmp_path, monkeypatch):
+    def drive(request, answer, out):
+        yield request(10, "prompts/get", {"name": "kb__lookup"})
+        assert answer(10)["error"]["code"] == -32001
+        yield request(11, "prompts/get", {"name": "kb__lookup"})
+        assert "result" in answer(11)
+
+    _, starts, _, _ = _restart_session(tmp_path, monkeypatch, "prompts", drive)
+    assert len(starts) == 2
+
+
+def test_610_broadcasts_stay_responsive_during_a_restart(tmp_path, monkeypatch):
+    def drive(request, answer, out):
+        yield request(10, "tools/call", {"name": "kb__lookup"})
+        answer(10)
+        yield request(11, "tools/call", {"name": "kb__lookup"})
+        started = time.monotonic()
+        yield request(12, "ping")
+        answer(12)
+        assert time.monotonic() - started < 0.1
+        assert not any(m.get("id") == 11 for m in _lines(out))
+        assert "result" in answer(11)
+
+    _, starts, _, _ = _restart_session(tmp_path, monkeypatch, "slow", drive)
+    assert len(starts) == 2
+
+
+def test_610_restart_after_fast_initialize_uses_the_session_params(tmp_path, monkeypatch):
+    import terse.multiproxy as mp
+
+    routers = []
+    original = mp.Router.__init__
+
+    def record(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        routers.append(self)
+
+    monkeypatch.setattr(mp.Router, "__init__", record)
+
+    def drive(request, answer, out):
+        yield request(2, "tools/list")
+        answer(2)
+        deadline = time.monotonic() + 2
+        while routers[0]._warm is not None and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert routers[0]._warm is None
+        yield request(10, "tools/call", {"name": "lookup"})
+        answer(10)
+        yield request(11, "tools/call", {"name": "lookup"})
+        assert "result" in answer(11)
+
+    msgs, starts, sent, params = _restart_session(tmp_path, monkeypatch, "stable", drive,
+                                                snapshot=True)
+    assert len(starts) == 2
+    replay = [s["msg"] for s in sent if s["generation"] == 2]
+    assert replay[0]["method"] == "initialize" and replay[0]["params"] == params
+    assert not any(m.get("method") == "notifications/tools/list_changed" for m in msgs)
+
+
+def test_610_restart_window_expires_but_giving_up_is_latched(tmp_path, monkeypatch):
+    import terse.multiproxy as mp
+
+    def drive(request, answer, out):
+        monkeypatch.setattr(mp, "RESTART_BACKOFF", 0.01)
+        monkeypatch.setattr(mp, "RESTART_WINDOW", 0.5)
+        for mid in range(10, 18):
+            if mid in (13, 17):
+                time.sleep(0.55)
+            yield request(mid, "tools/call", {"name": "kb__lookup"})
+            error = answer(mid)["error"]["message"]
+            assert ("gave up" in error) == (mid >= 16)
+
+    _, starts, _, _ = _restart_session(tmp_path, monkeypatch, "die-again", drive)
+    assert len(starts) == 6  # original + two attempts + three in a fresh window
+
+
+def test_610_changed_tools_notification_can_be_relisted_immediately(tmp_path, monkeypatch):
+    import terse.multiproxy as mp
+
+    original = mp.Router._write_client
+
+    def relist(self, line, **kwargs):
+        original(self, line, **kwargs)
+        if json.loads(line).get("method") == "notifications/tools/list_changed":
+            self.route_client_line(json.dumps({"jsonrpc": "2.0", "id": 77,
+                                               "method": "tools/list"}))
+
+    monkeypatch.setattr(mp.Router, "_write_client", relist)
+
+    def drive(request, answer, out):
+        yield request(2, "tools/list")
+        answer(2)
+        yield request(10, "tools/call", {"name": "lookup"})
+        answer(10)
+        yield request(11, "tools/call", {"name": "lookup"})
+        assert "result" in answer(11)
+        assert answer(77)["result"]["tools"] == [{"name": "lookup", "description": "2"}]
+
+    _restart_session(tmp_path, monkeypatch, "changed", drive)

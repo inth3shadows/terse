@@ -13,7 +13,13 @@ fails that pull request until the section has moved.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+- The multi-peer proxy restarts an exited stdio peer on the next routed call (#610),
+  replaying its handshake privately before forwarding the call. Restarts use exponential
+  backoff and stop after three attempts within five minutes; restarting the client
+  recovers a peer that gave up. Tool changes after recovery trigger `tools/list_changed`.
+  Broadcasts still skip dead peers, and shutdown never starts a restart. HTTP peers keep
+  their existing behavior.
 
 ## [0.52.1] - 2026-12-03
 
