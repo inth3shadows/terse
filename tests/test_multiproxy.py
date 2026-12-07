@@ -3082,3 +3082,161 @@ def test_peer_exit_finishes_every_stalled_broadcast_and_logs_once(capsys):
     finally:
         router.close_senders()
     assert capsys.readouterr().err.count("peer 'b' exited") == 1
+
+
+# --- #610: recover a stdio peer on the next routed call ---
+
+_RESTART_PEER = r'''
+import json, os, pathlib, sys, time
+log = pathlib.Path("starts.jsonl")
+generation = len(log.read_text().splitlines()) + 1 if log.exists() else 1
+with log.open("a") as f:
+    f.write(json.dumps({"generation": generation, "time": time.monotonic()}) + "\n")
+mode = sys.argv[1]
+if mode == "crash":
+    sys.exit(23)
+initialized = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    with pathlib.Path("requests.jsonl").open("a") as f:
+        f.write(json.dumps({"generation": generation, "msg": msg}) + "\n")
+    if method == "initialize":
+        if mode == "hang" and generation > 1:
+            continue
+        result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "restart-test", "version": "1"}}
+    elif method == "notifications/initialized":
+        initialized = True
+        continue
+    elif method == "tools/list":
+        result = {"tools": [{"name": "lookup", "description":
+                  str(generation) if mode == "changed" else "stable"}]}
+    elif method == "tools/call":
+        if generation == 1 or mode == "die-again":
+            sys.exit(17)
+        assert initialized, "call arrived before initialized replay"
+        result = {"content": [{"type": "text", "text":
+                  "recovered " + os.environ["TERSE_RESTART_TEST"]}]}
+    else:
+        result = {}
+    if "id" in msg:
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+'''
+
+
+def _restart_session(tmp_path, monkeypatch, mode, drive, *, routed_timeout=None):
+    import terse.multiproxy as mp
+
+    monkeypatch.setattr(mp, "RESTART_BACKOFF", 0.06, raising=False)
+    monkeypatch.setattr(mp, "RESTART_TIMEOUT", 0.3, raising=False)
+    script = tmp_path / "peer.py"
+    script.write_text(_RESTART_PEER)
+    cfg = _write_config(tmp_path, [{
+        "name": "kb", "command": [sys.executable, str(script), mode],
+        "cwd": str(tmp_path), "env": {"TERSE_RESTART_TEST": "launch-spec"},
+    }])
+    out = io.StringIO()
+    params = {"protocolVersion": "2024-11-05", "capabilities": {},
+              "clientInfo": {"name": "restart-test", "version": "1"}}
+
+    def request(mid, method, params=None):
+        return json.dumps({"jsonrpc": "2.0", "id": mid, "method": method,
+                           "params": params or {}}) + "\n"
+
+    def answer(mid):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            replies = [m for m in _lines(out) if m.get("id") == mid]
+            if replies:
+                assert len(replies) == 1
+                return replies[0]
+            time.sleep(0.005)
+        pytest.fail(f"no answer for {mid}: {out.getvalue()}")
+
+    def client():
+        yield request(1, "initialize", params)
+        answer(1)
+        yield json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+        yield from drive(request, answer, out)
+
+    assert run_multi_proxy(str(cfg), PLAIN_POLICY, stdin=client(), stdout=out,
+                           broadcast_timeout=0.4, routed_timeout=routed_timeout) == 0
+    starts = [json.loads(s) for s in (tmp_path / "starts.jsonl").read_text().splitlines()]
+    requests = tmp_path / "requests.jsonl"
+    sent = [json.loads(s) for s in requests.read_text().splitlines()] if requests.exists() else []
+    return _lines(out), starts, sent, params
+
+
+@pytest.mark.parametrize("mode,changed", [("stable", False), ("changed", True)])
+def test_610_calls_two_and_three_recover_with_one_private_handshake(tmp_path, monkeypatch,
+                                                                   mode, changed):
+    def drive(request, answer, out):
+        yield request(2, "tools/list")
+        assert answer(2)["result"]["tools"][0]["name"] == "lookup"
+        yield request(10, "tools/call", {"name": "lookup"})
+        assert answer(10)["error"]["code"] == -32001
+        # Broadcasts neither restart nor wait on the dead peer (#582).
+        yield request(3, "ping")
+        answer(3)
+        assert len((tmp_path / "starts.jsonl").read_text().splitlines()) == 1
+        # Both calls may arrive while the restart is still initializing.
+        yield request(11, "tools/call", {"name": "lookup"})
+        yield request(12, "tools/call", {"name": "lookup"})
+        for mid in (11, 12):
+            assert answer(mid)["result"]["content"][0]["text"] == "recovered launch-spec"
+
+    msgs, starts, sent, params = _restart_session(tmp_path, monkeypatch, mode, drive)
+    assert len(starts) == 2
+    assert [m["id"] for m in msgs if "id" in m] == [1, 2, 10, 3, 11, 12]
+    notes = [m for m in msgs if m.get("method") == "notifications/tools/list_changed"]
+    assert len(notes) == int(changed)
+    replay = [s["msg"] for s in sent if s["generation"] == 2]
+    assert [m["method"] for m in replay[:3]] == [
+        "initialize", "notifications/initialized", "tools/list"]
+    assert replay[0]["params"] == params
+    assert msgs[0]["result"]["capabilities"]["tools"]["listChanged"] is True
+
+
+@pytest.mark.parametrize("mode", ["crash", "die-again"])
+def test_610_crashing_peer_gives_up_after_three_restarts(tmp_path, monkeypatch, mode):
+    def drive(request, answer, out):
+        for mid in range(10, 16):
+            yield request(mid, "tools/call", {"name": "kb__lookup"})
+            reply = answer(mid)
+            assert reply["error"]["code"] == -32001
+        error = reply["error"]["message"]
+        assert "kb" in error and "gave up" in error and "restart" in error.lower()
+        assert "client" in error and "exit" in error
+
+    msgs, starts, _, _ = _restart_session(tmp_path, monkeypatch, mode, drive)
+    assert len(starts) == 4  # original process + three on-demand attempts
+    assert starts[2]["time"] - starts[1]["time"] >= 0.05
+    assert starts[3]["time"] - starts[2]["time"] >= 0.1
+    assert len([m for m in msgs if "id" in m]) == 7  # no late double answers
+
+
+def test_610_shutdown_after_a_crash_does_not_restart(tmp_path, monkeypatch):
+    def drive(request, answer, out):
+        yield request(10, "tools/call", {"name": "kb__lookup"})
+        assert answer(10)["error"]["code"] == -32001
+
+    _, starts, _, _ = _restart_session(tmp_path, monkeypatch, "stable", drive)
+    assert len(starts) == 1
+
+
+@pytest.mark.parametrize("routed_timeout", [None, 0.08])
+def test_610_restart_handshake_is_bounded_and_never_double_answers(tmp_path, monkeypatch,
+                                                                routed_timeout):
+    def drive(request, answer, out):
+        yield request(10, "tools/call", {"name": "kb__lookup"})
+        answer(10)
+        started = time.monotonic()
+        yield request(11, "tools/call", {"name": "kb__lookup"})
+        assert answer(11)["error"]["code"] == -32001
+        assert time.monotonic() - started < 0.8
+
+    msgs, starts, _, _ = _restart_session(tmp_path, monkeypatch, "hang", drive,
+                                         routed_timeout=routed_timeout)
+    assert len(starts) == 2
+    assert [m["id"] for m in msgs if "id" in m] == [1, 10, 11]
