@@ -3463,3 +3463,64 @@ def test_610_review_t3_cancelled_queued_call_is_never_sent(tmp_path, monkeypatch
     replayed = [s["msg"] for s in sent if s["generation"] == 2]
     assert not any(m.get("id") == 11 for m in replayed)
     assert sum(m.get("id") == 12 for m in replayed) == 1
+
+
+def _review_dead_stdio_router():
+    spec = DownstreamSpec("kb", [sys.executable, "-c", "import time; time.sleep(30)"], {}, None)
+    transport = build_transport(spec.target)
+    transport.proc.terminate()
+    transport.proc.wait(timeout=2)
+    out = io.StringIO()
+    router = Router([Peer("kb", transport, Interceptor(PLAIN_POLICY), spec)], out, Lock())
+    router._initialize_params = {"protocolVersion": "2024-11-05", "capabilities": {}}
+    router.peer_exited(0)
+    return router, out
+
+
+@pytest.mark.parametrize("pause_at", ["before_spawn", "after_spawn"])
+def test_610_review_t4_shutdown_during_replacement_creation(monkeypatch, pause_at):
+    import terse.multiproxy as mp
+
+    monkeypatch.setattr(mp, "RESTART_TIMEOUT", 2)
+    router, out = _review_dead_stdio_router()
+    entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
+    spawned = []
+    original = mp.build_transport
+
+    def paused_build(*args, **kwargs):
+        if pause_at == "before_spawn":
+            entered.set()
+            assert release.wait(3)
+        transport = original(*args, **kwargs)
+        spawned.append(transport)
+        if pause_at == "after_spawn":
+            entered.set()
+            assert release.wait(3)
+        return transport
+
+    def shutdown():
+        router.close_senders()
+        stopped.set()
+
+    monkeypatch.setattr(mp, "build_transport", paused_build)
+    closer = threading.Thread(target=shutdown)
+    try:
+        router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                                             "params": {"name": "kb__lookup"}}))
+        assert entered.wait(1)
+        closer.start()
+        assert router._stopping.wait(1)
+        release.set()
+        assert stopped.wait(0.5), "shutdown waited for a handshake registered after stopping"
+        assert not router._restart_threads
+        assert not router._private_replies
+        assert not router._routed_timers
+        assert all(t.proc.poll() is not None for t in spawned), "replacement survived shutdown"
+        assert [m["id"] for m in _lines(out)] == [11]
+    finally:
+        release.set()
+        closer.join(timeout=4)
+        router.cancel_timers()
+        router.close_senders()
+        for transport in [p.transport for p in router.peers] + spawned:
+            transport.close()
