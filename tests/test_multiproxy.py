@@ -3124,6 +3124,8 @@ for line in sys.stdin:
         result = {"tools": [{"name": "lookup", "description":
                   str(generation) if mode == "changed" else
                   str(min(generation, 2)) if mode == "changed-once" else "stable"}]}
+    elif method == "prompts/list":
+        result = {"prompts": [{"name": "lookup", "description": "stable"}]}
     elif method in ("tools/call", "prompts/get"):
         if generation == 1 or mode == "die-again":
             sys.exit(17)
@@ -3675,3 +3677,22 @@ def test_610_review_t10_unchanged_second_restart_does_not_notify_again(tmp_path,
     msgs, starts, _, _ = _restart_session(tmp_path, monkeypatch, "changed-once", drive)
     assert len(starts) == 3
     assert sum(m.get("method") == "notifications/tools/list_changed" for m in msgs) == 1
+
+
+
+def test_610_review_p1_relist_dead_peer_then_get_prompt_by_bare_name(tmp_path, monkeypatch):
+    def drive(request, answer, out):
+        yield request(2, "prompts/list")
+        assert answer(2)["result"]["prompts"][0]["name"] == "lookup"
+        yield request(10, "prompts/get", {"name": "lookup"})
+        assert answer(10)["error"]["code"] == -32001
+        yield request(3, "prompts/list")
+        assert answer(3)["result"]["prompts"][0]["name"] == "lookup"
+        assert len((tmp_path / "starts.jsonl").read_text().splitlines()) == 1
+        yield request(11, "prompts/get", {"name": "lookup"})
+        assert answer(11)["result"]["content"][0]["text"] == "recovered launch-spec"
+
+    msgs, starts, sent, _ = _restart_session(tmp_path, monkeypatch, "prompts", drive)
+    assert len(starts) == 2
+    assert [m["id"] for m in msgs if "id" in m] == [1, 2, 10, 3, 11]
+    assert sum(s["generation"] == 2 and s["msg"].get("id") == 11 for s in sent) == 1
