@@ -3696,3 +3696,58 @@ def test_610_review_p1_relist_dead_peer_then_get_prompt_by_bare_name(tmp_path, m
     assert len(starts) == 2
     assert [m["id"] for m in msgs if "id" in m] == [1, 2, 10, 3, 11]
     assert sum(s["generation"] == 2 and s["msg"].get("id") == 11 for s in sent) == 1
+
+
+@pytest.mark.parametrize("unavailable", ["gave_up", "no_spec", "no_initialize", "http"])
+@pytest.mark.parametrize("key", ["tools", "prompts"])
+def test_610_review_p2_only_restartable_peers_retain_names(monkeypatch, unavailable, key):
+    from terse.multiproxy import _PendingBroadcast
+
+    router, _ = _review_dead_stdio_router()
+    transport = router.peers[0].transport
+    merge = router._merge_tools_list if key == "tools" else router._merge_prompts_list
+    try:
+        assert merge(_PendingBroadcast(f"{key}/list", 1, 0, set(), parts={
+            0: {"result": {key: [{"name": "lookup"}]}}}))[key] == [{"name": "lookup"}]
+        assert merge(_PendingBroadcast(f"{key}/list", 2, 1, {0}, exited={0}))[key]
+        if unavailable == "gave_up":
+            router._restart_gave_up.add(0)
+        elif unavailable == "no_spec":
+            router.peers[0].spec = None
+        elif unavailable == "no_initialize":
+            router._initialize_params = None
+        else:
+            router.peers[0].transport = _FakePeerTransport()
+        assert merge(_PendingBroadcast(f"{key}/list", 3, 2, {0}, exited={0}))[key] == []
+    finally:
+        router.close_senders()
+        transport.close()
+
+
+def test_610_review_p2_give_up_notifies_retained_surfaces_once(monkeypatch):
+    import terse.multiproxy as mp
+
+    router, out = _review_dead_stdio_router()
+    monkeypatch.setattr(router, "_queue_restart", router._restart_peer)
+    router._restart_history[0] = [time.monotonic()] * mp.RESTART_LIMIT
+    try:
+        for key in ("tools", "prompts"):
+            merge = router._merge_tools_list if key == "tools" else router._merge_prompts_list
+            merge(mp._PendingBroadcast(f"{key}/list", 1, 0, set(), parts={
+                0: {"result": {key: [{"name": "lookup"}]}}}))
+        for mid in (10, 11):
+            router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                                 "method": "tools/call",
+                                                 "params": {"name": "lookup"}}))
+        notes = [m["method"] for m in _lines(out) if "method" in m]
+        assert sorted(notes) == ["notifications/prompts/list_changed",
+                                 "notifications/tools/list_changed"]
+        for mid, key in ((12, "tools"), (13, "prompts")):
+            router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                                 "method": f"{key}/list"}))
+            assert next(m for m in _lines(out) if m.get("id") == mid)["result"][key] == []
+        assert [m["id"] for m in _lines(out) if "id" in m] == [10, 11, 12, 13]
+    finally:
+        router.cancel_timers()
+        router.close_senders()
+        router.peers[0].transport.close()
