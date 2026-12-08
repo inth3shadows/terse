@@ -3898,3 +3898,89 @@ def test_610_review_t8_successful_recovery_clears_the_prior_failure(tmp_path, mo
         assert 0 not in routers[0]._restart_reason
 
     _restart_session(tmp_path, monkeypatch, "stable", drive)
+
+
+@pytest.mark.parametrize("fault", ["command", "cwd", "permission", "emfile", "enomem"])
+def test_610_review_q1_spawn_failures_back_off_and_exhaust_recovery(tmp_path, monkeypatch, fault):
+    import errno
+    import os
+    from types import SimpleNamespace
+
+    import terse.multiproxy as mp
+
+    # Start a real process, then make its original launch spec unlaunchable.
+    command = tmp_path / "peer-python"
+    command.symlink_to(sys.executable)
+    cwd = tmp_path / "peer-cwd"
+    cwd.mkdir()
+    spec = DownstreamSpec("kb", [str(command), "-c", "raise SystemExit(17)"], {}, None,
+                          cwd=str(cwd))
+    transport = build_transport(spec.target, cwd=spec.cwd)
+    assert transport.proc.wait(timeout=2) == 17
+    out = io.StringIO()
+    router = Router([Peer("kb", transport, Interceptor(PLAIN_POLICY), spec)], out, Lock())
+    clock, delays, failures = [1000.0], [], []
+    monkeypatch.setattr(mp, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    router._initialize_params = {"protocolVersion": "2024-11-05", "capabilities": {}}
+    router.peer_exited(0)
+    monkeypatch.setattr(router, "_queue_restart", router._restart_peer)
+    original_build = mp.build_transport
+
+    def build(*args, **kwargs):
+        clock[0] += 0.25  # backoff must start at this failure, not the original exit
+        try:
+            if fault in ("emfile", "enomem"):
+                code = errno.EMFILE if fault == "emfile" else errno.ENOMEM
+                raise OSError(code, os.strerror(code))
+            return original_build(*args, **kwargs)
+        except OSError as exc:
+            failures.append(str(exc))
+            raise
+
+    def backoff(delay):
+        delays.append(delay)
+        clock[0] += delay
+        return False
+
+    monkeypatch.setattr(mp, "build_transport", build)
+    monkeypatch.setattr(router._stopping, "wait", backoff)
+    if fault == "cwd":
+        cwd.rmdir()
+    elif fault in ("command", "permission"):
+        command.unlink()
+        if fault == "permission":
+            command.write_text("not executable")
+            command.chmod(0o600)
+    try:
+        for key, merge in (("tools", router._merge_tools_list),
+                           ("prompts", router._merge_prompts_list)):
+            merge(mp._PendingBroadcast(f"{key}/list", 1, 0, set(), parts={
+                0: {"result": {key: [{"name": "lookup"}]}}}))
+        for mid in range(10, 10 + mp.RESTART_LIMIT):
+            method = "tools/call" if mid % 2 == 0 else "prompts/get"
+            router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": mid,
+                "method": method, "params": {"name": "lookup"}}))
+            reply = next(m for m in _lines(out) if m.get("id") == mid)
+            assert reply["error"]["code"] == -32001
+            assert failures[-1] in reply["error"]["message"]
+        router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": 20,
+            "method": "tools/call", "params": {"name": "lookup"}}))
+        reply = next(m for m in _lines(out) if m.get("id") == 20)
+        assert "gave up restarting" in reply["error"]["message"]
+        assert len(failures) == mp.RESTART_LIMIT
+        assert len(router._restart_history[0]) == mp.RESTART_LIMIT
+        assert delays == [0, mp.RESTART_BACKOFF, 2 * mp.RESTART_BACKOFF]
+        assert sorted(m["method"] for m in _lines(out) if "method" in m) == [
+            "notifications/prompts/list_changed", "notifications/tools/list_changed"]
+        for mid, key in ((21, "tools"), (22, "prompts")):
+            router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                                 "method": f"{key}/list"}))
+            assert next(m for m in _lines(out) if m.get("id") == mid)["result"][key] == []
+        assert [m["id"] for m in _lines(out) if "id" in m] == [10, 11, 12, 20, 21, 22]
+        assert not router._restart_waiting and not router._routed_timers
+        assert not router._restart_threads and not router._private_replies
+        assert transport.proc.poll() == 17
+    finally:
+        router.cancel_timers()
+        router.close_senders()
+        transport.close()
