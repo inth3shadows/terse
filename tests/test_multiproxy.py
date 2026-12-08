@@ -3641,6 +3641,12 @@ def test_610_review_t9_backoff_deadlines_consume_the_attempt_cap(monkeypatch, ti
                                                  "params": {"name": "kb__lookup"}}))
         assert 0 in router._restart_gave_up
         assert len(router._restart_history[0]) == mp.RESTART_LIMIT
+        # A timer can pop its call before writing its answer. Wait for the writes,
+        # including a timer that already owns an entry the worker cannot drain.
+        release.set()
+        for timer in timers:
+            timer.join(timeout=2)
+            assert not timer.is_alive()
         assert sorted(m["id"] for m in _lines(out)) == list(range(10, 15))
     finally:
         release.set()
