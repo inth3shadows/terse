@@ -1199,6 +1199,16 @@ class Router:
                     if rid is not None and not _bad_id(rid):
                         with self._pending_lock:
                             self._passthrough_ids.pop(rid, None)
+                            # The replacement has not received queued calls yet, so
+                            # forwarding cancellation to live peers cannot cancel them.
+                            # Remove them under the same lock that dispatches replay.
+                            for idx, waiting in self._restart_waiting.items():
+                                if rid in waiting:
+                                    del waiting[rid]
+                                    timer = self._routed_timers.pop((idx, rid), None)
+                                    if timer is not None:
+                                        timer.cancel()
+                            self._routed_cv.notify_all()
                 self._broadcast_notification(line)
                 if method == "notifications/initialized":
                     self._client_initialized()
