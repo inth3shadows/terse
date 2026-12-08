@@ -3623,6 +3623,7 @@ def test_610_review_t9_backoff_deadlines_consume_the_attempt_cap(monkeypatch, ti
     claimed = {mid: threading.Event() for mid in range(10, 15)}
     timers = []
     original_answer = router._answer_routed
+    original_wait = router._stopping.wait
 
     def delayed_answer(idx, mid, why, **kwargs):
         if isinstance(threading.current_thread(), threading.Timer):
@@ -3633,7 +3634,7 @@ def test_610_review_t9_backoff_deadlines_consume_the_attempt_cap(monkeypatch, ti
     def backoff(delay):
         mid = next(iter(router._restart_waiting[0]))
         assert claimed[mid].wait(2)
-        return False
+        return original_wait(delay)  # the worker's deadline must also have elapsed
 
     def restart(idx):
         mid = next(iter(router._restart_waiting[idx]))
@@ -3854,8 +3855,6 @@ def test_610_review_p3_two_backoff_cancels_do_not_exhaust_attempts(monkeypatch):
 
 
 def test_610_review_p3_shutdown_during_backoff_does_not_count(monkeypatch):
-    import terse.multiproxy as mp
-
     router, _ = _review_dead_stdio_router()
     monkeypatch.setattr(router, "_queue_restart", router._restart_peer)
     router._restart_history[0] = [time.monotonic()]
