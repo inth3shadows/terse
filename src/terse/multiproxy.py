@@ -2314,8 +2314,8 @@ class Router:
 
         This path advertises `listChanged` for tools and for prompts/resources when the
         merged capabilities declare those surfaces. Stdio recovery also advertises tools
-        changes on the cold path. A client may ignore an undeclared notification, so
-        `_reconcile` sends only those this snapshot handshake advertised."""
+        and declared prompts changes on the cold path. A client may ignore an undeclared
+        notification, so `_reconcile` sends only those this snapshot handshake advertised."""
         params = msg.get("params")
         requested = params.get("protocolVersion") if isinstance(params, dict) else None
         with self._snap_lock:
@@ -2807,13 +2807,15 @@ class Router:
         `primer_latch` the primer attaches lazily to a result instead (#212)."""
         protocol_version: str | None = None
         capabilities: dict = {}
+        restartable_prompts = False
         instructions_parts: list[str] = []
         # Iterate pb.parts in ITS OWN (insertion) order, not range(len(self.peers))
         # (fixed config order) — pb.parts[peer_idx] = msg is only ever written under
         # _pending_lock as each reply genuinely lands (see _maybe_collect), so its
         # insertion order IS true arrival order, matching this method's own
         # "first-arriving"/"arrival order" contract below.
-        for result in (part.get("result") for part in pb.parts.values()):
+        for idx, part in pb.parts.items():
+            result = part.get("result")
             if not isinstance(result, dict):
                 continue
             if protocol_version is None and isinstance(result.get("protocolVersion"), str):
@@ -2821,6 +2823,10 @@ class Router:
             caps = result.get("capabilities")
             if isinstance(caps, dict):
                 capabilities.update(caps)
+                peer = self.peers[idx]
+                if (isinstance(caps.get("prompts"), dict)
+                        and isinstance(peer.transport, StdioTransport) and peer.spec is not None):
+                    restartable_prompts = True
             instr = result.get("instructions")
             if isinstance(instr, str) and instr.strip() and PRIMER_HEAD not in instr:
                 instructions_parts.append(instr)
@@ -2831,6 +2837,10 @@ class Router:
             tools_cap = capabilities.get("tools")
             capabilities["tools"] = {**(tools_cap if isinstance(tools_cap, dict) else {}),
                                       "listChanged": True}
+        if restartable_prompts:
+            prompts_cap = capabilities.get("prompts")
+            capabilities["prompts"] = {**(prompts_cap if isinstance(prompts_cap, dict) else {}),
+                                        "listChanged": True}
         # ONE primer for the whole router, covering the UNION of what any peer can emit
         # (#168). Peers may carry different policies (`downstreams[].policy`), and a form
         # documented by none of them is a form the client will never see — but a form ANY

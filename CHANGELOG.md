@@ -24,6 +24,9 @@ fails that pull request until the section has moved.
   peer is configured, including prompts-only peers, so clients can receive tool-list
   changes after recovery. This deliberately extends the snapshot path's capability
   advertisement to cold sessions (#610).
+- Cold initialize now advertises `prompts.listChanged=true` when a restartable stdio
+  peer declares prompts, so clients refresh retained prompts after recovery gives up
+  (#610).
 
 ## [0.52.1] - 2026-12-03
 
