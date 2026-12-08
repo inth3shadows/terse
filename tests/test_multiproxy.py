@@ -3420,3 +3420,46 @@ def test_610_review_t1_relist_dead_peer_then_call_by_bare_name(tmp_path, monkeyp
 
     _, starts, _, _ = _restart_session(tmp_path, monkeypatch, "stable", drive)
     assert len(starts) == 2
+
+
+@pytest.mark.parametrize("routed_timeout", [None, 5])
+def test_610_review_t3_cancelled_queued_call_is_never_sent(tmp_path, monkeypatch, routed_timeout):
+    import terse.multiproxy as mp
+
+    entered, release = threading.Event(), threading.Event()
+    observed = []
+    original = mp.Router._private_request
+
+    def pause(self, idx, method, params, deadline):
+        if method == "initialize":
+            observed.append(self)
+            entered.set()
+            assert release.wait(2)
+        return original(self, idx, method, params, deadline)
+
+    monkeypatch.setattr(mp.Router, "_private_request", pause)
+
+    def drive(request, answer, out):
+        yield request(10, "tools/call", {"name": "kb__lookup"})
+        answer(10)
+        yield request(11, "tools/call", {"name": "kb__lookup"})
+        assert entered.wait(1)
+        router = observed[0]
+        timer = router._routed_timers[0, 11]
+        try:
+            yield request(12, "tools/call", {"name": "kb__lookup"})
+            yield json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                              "params": {"requestId": 11}}) + "\n"
+            assert 11 not in router._restart_waiting.get(0, {})
+            assert (0, 11) not in router._routed_timers
+            assert timer.finished.is_set()
+        finally:
+            release.set()
+        assert "result" in answer(12)
+
+    msgs, _, sent, _ = _restart_session(tmp_path, monkeypatch, "stable", drive,
+                                       routed_timeout=routed_timeout)
+    assert not any(m.get("id") == 11 for m in msgs)
+    replayed = [s["msg"] for s in sent if s["generation"] == 2]
+    assert not any(m.get("id") == 11 for m in replayed)
+    assert sum(m.get("id") == 12 for m in replayed) == 1
