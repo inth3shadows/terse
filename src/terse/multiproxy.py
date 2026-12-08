@@ -70,7 +70,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from threading import Lock, Thread
@@ -2670,10 +2670,21 @@ class Router:
         `RETRIEVE_TOOL` is reserved unconditionally, not just when `has_drop` — a peer
         exporting that name must be qualified either way, since whether the router also
         advertises its own retrieve is a policy detail the client can't see."""
+        # An exited, restartable stdio peer still owns its last advertised tools.
+        # Omitting them would strand bare-name calls before they can request recovery.
+        # Only known-dead incarnations qualify: never retain a live peer's timeout,
+        # error or empty reply. Use a merge-only view so snapshots still require real,
+        # complete replies from the current processes.
+        with self._route_lock:
+            retained = {i: {"result": {"tools": self._listed_tools[i]}}
+                        for i in pb.exited if i not in pb.parts and i in self._listed_tools
+                        and isinstance(self.peers[i].transport, StdioTransport)
+                        and self.peers[i].spec is not None}
+        listing = replace(pb, parts={**retained, **pb.parts})
         with self._contested_lock:
             sticky = tuple(self._contested_tools)
         tools, table, contested = self._expose_names(
-            self._collect_named(pb, "tools"),
+            self._collect_named(listing, "tools"),
             reserved=(lossy_mod.RETRIEVE_TOOL, *sticky))
         # Committed OUTSIDE the seq guard below, deliberately: a contested-name fact is not
         # falsified by its listing being superseded. If two peers really did both export
@@ -2684,13 +2695,13 @@ class Router:
         if contested:
             with self._contested_lock:
                 self._contested_tools |= contested
-        silent = self._silent_peers(pb, "tools")
+        silent = self._silent_peers(listing, "tools")
         with self._route_lock:
             if pb.seq >= self._tool_state[0]:
                 self._tool_state = (pb.seq, table, silent)
                 self._tool_entries = list(tools)   # COPY — see __init__
                 self._listed_tools = {
-                    i: part["result"]["tools"] for i, part in pb.parts.items()
+                    i: part["result"]["tools"] for i, part in listing.parts.items()
                     if isinstance(part.get("result"), dict)
                     and isinstance(part["result"].get("tools"), list)}
                 # Warn only for the reasons nothing else warns about. A `no reply` peer was
