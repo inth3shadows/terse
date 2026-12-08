@@ -1506,17 +1506,25 @@ class Router:
         return f"{why}; restarting the client recovers this peer"
 
     def _queue_restart(self, idx: int) -> None:
+        left = []
         with self._pending_lock:
-            if idx in self._restart_threads:
+            if idx in self._restart_threads or not self._restart_waiting.get(idx):
                 return
             worker = Thread(target=self._restart_peer, args=(idx,), daemon=True)
             self._restart_threads[idx] = worker
             try:
                 worker.start()
-            except BaseException:
+            except Exception as exc:
                 del self._restart_threads[idx]
-                self._restart_waiting.pop(idx, None)
-                raise
+                self._restart_reason[idx] = f"could not start recovery: {_clip(str(exc))}"
+                waiting = self._restart_waiting.pop(idx, {})
+                left = [(mid, self._routed_timers.pop((idx, mid))) for mid in waiting
+                        if (idx, mid) in self._routed_timers]
+                self._routed_cv.notify_all()
+        for mid, timer in left:
+            if timer is not None:
+                timer.cancel()
+            self._answer_routed(idx, mid, self._dead_reason(idx), origin="peer_exit")
 
     def start_peer_reader(self, idx: int) -> Thread:
         """Capture this incarnation: an old reader must never retire its replacement."""
