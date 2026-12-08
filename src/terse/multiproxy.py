@@ -1546,6 +1546,8 @@ class Router:
         event = threading.Event()
         reply: dict = {}
         with self._pending_lock:
+            if self._stopping.is_set():
+                raise RuntimeError("peer recovery stopped during shutdown")
             if idx in self._reader_eof:
                 raise RuntimeError(f"restart {method} failed (peer exited)")
             seq = self._broadcast_seq
@@ -1597,7 +1599,7 @@ class Router:
             if time.monotonic() >= deadline:
                 raise RuntimeError("restart backoff exceeded deadline")
             with self._pending_lock:
-                if not any((idx, mid) in self._routed_timers
+                if self._stopping.is_set() or not any((idx, mid) in self._routed_timers
                            for mid in self._restart_waiting.get(idx, {})):
                     return
                 history.append(time.monotonic())
@@ -1609,6 +1611,10 @@ class Router:
             transport = build_transport(spec.target, env=spec.env, cwd=spec.cwd)
             replacement = Peer(old.name, transport, old.inter, spec)
             with self._pending_lock:
+                # Process creation may have raced teardown. Keep this child local so
+                # finally reaps it even if close_senders already finished its join.
+                if self._stopping.is_set():
+                    return
                 self.peers[idx] = replacement
                 self._reader_eof.discard(idx)
                 self._senders[idx] = _PeerSender(transport, debug=self.debug,
@@ -1630,6 +1636,8 @@ class Router:
             with self._route_lock:
                 changed = self._tool_state[0] >= 0 and self._listed_tools.get(idx, []) != tools
             with self._pending_lock:
+                if self._stopping.is_set():
+                    return
                 # EOF can follow the private listing reply immediately. Do not revive
                 # a process whose reader has already finished.
                 if idx in self._reader_eof or not _peer_alive(replacement):
