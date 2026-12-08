@@ -3573,3 +3573,22 @@ def test_610_review_t5_worker_start_failure_answers_all_queued_calls(monkeypatch
         router.close_senders()
         for peer in router.peers:
             peer.transport.close()
+
+
+def test_610_review_t6_cold_capability_change_has_a_release_note():
+    from terse.multiproxy import _PendingBroadcast
+
+    router, _ = _review_dead_stdio_router()
+    # The cold path deliberately advertises tools.listChanged for a restartable
+    # stdio peer even when its own capabilities are prompts-only.
+    try:
+        result = router._merge_initialize(_PendingBroadcast(
+            "initialize", 1, 0, set(), parts={0: {"result": {
+                "protocolVersion": "2024-11-05", "capabilities": {"prompts": {}}}}}))
+        assert result["capabilities"]["tools"]["listChanged"] is True
+        changelog = (pathlib.Path(__file__).parents[1] / "CHANGELOG.md").read_text()
+        assert "tools.listChanged=true" in changelog
+        assert "prompts-only" in changelog
+    finally:
+        router.close_senders()
+        router.peers[0].transport.close()
