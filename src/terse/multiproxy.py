@@ -1704,8 +1704,9 @@ class Router:
                 if not ready:
                     self._exited_peers.add(idx)
                     if failure is not None:
-                        self._restart_reason[idx] = _clip(
-                            f"{failure}; {self._restart_reason.get(idx, 'peer exited')}")
+                        previous = self._restart_reason.get(idx, "peer exited")
+                        if failure not in previous:
+                            self._restart_reason[idx] = _clip(f"{failure}; {previous}")
                     waiting = self._restart_waiting.pop(idx, {})
                     left = [(mid, self._routed_timers.pop((idx, mid))) for mid in waiting
                             if (idx, mid) in self._routed_timers]
