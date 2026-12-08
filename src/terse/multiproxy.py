@@ -678,10 +678,11 @@ class _PeerSender:
         self._thread = Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def send(self, line: str, origin: str | None = None) -> None:
+    def send(self, line: str, origin: str | None = None, *,
+             wire_context: str | None = None) -> None:
         # The exclusion decision of the client (or peer) line this send derives from is
         # taken HERE, on the producing thread, and carried to the worker's tap.
-        ctx = self._wire.context() if self._wire is not None else None
+        ctx = wire_context or (self._wire.context() if self._wire is not None else None)
         try:
             self._q.put_nowait((line, origin, ctx))
         except queue.Full:
@@ -997,7 +998,7 @@ class Router:
         self._restart_last_exit: dict[int, float] = {}
         self._restart_gave_up: set[int] = set()
         self._restart_reason: dict[int, str] = {}
-        self._restart_waiting: dict[int, dict[Any, str]] = {}
+        self._restart_waiting: dict[int, dict[Any, tuple[str, str | None]]] = {}
         self._restart_threads: dict[int, Thread] = {}
         self._reader_threads: list[Thread] = []
         self._reader_eof: set[int] = set()
@@ -1449,7 +1450,7 @@ class Router:
                     if len(waiting) >= _PEER_QUEUE_MAX:
                         del self._routed_timers[key]
                         raise RuntimeError("peer restart queue full")
-                    waiting[mid] = line
+                    waiting[mid] = (line, self.wire.context() if self.wire is not None else None)
         if exited:
             if restart:
                 try:
@@ -1626,14 +1627,14 @@ class Router:
                 if time.monotonic() >= deadline:
                     raise RuntimeError("restart handshake exceeded deadline")
                 waiting = self._restart_waiting.get(idx, {})
-                for mid, line in waiting.items():
+                for mid, (line, wire_context) in waiting.items():
                     if (idx, mid) in self._routed_timers:
                         if self.routed_timeout is None:
                             timer = self._routed_timers[idx, mid]
                             if timer is not None:
                                 timer.cancel()
                             self._routed_timers[idx, mid] = None
-                        self._write_peer(idx, line)
+                        self._write_peer(idx, line, wire_context=wire_context)
                 self._exited_peers.discard(idx)
                 self._warned_exit.discard(idx)
                 self._restart_waiting.pop(idx, None)
@@ -1769,11 +1770,12 @@ class Router:
             if idx not in self._exited_peers:
                 sender.send(line)
 
-    def _write_peer(self, idx: int, line: str, origin: str | None = None) -> None:
+    def _write_peer(self, idx: int, line: str, origin: str | None = None, *,
+                    wire_context: str | None = None) -> None:
         # Enqueued to the peer's own background sender (#5): never blocks this thread
         # on a peer's network round-trip, so one slow HTTP peer can't stall routing to
         # any OTHER peer — see _PeerSender's docstring.
-        self._senders[idx].send(line, origin)
+        self._senders[idx].send(line, origin, wire_context=wire_context)
 
     def _write_client(self, line: str, *, status: str = "synthesized",
                       origin: str = "router", translate: bool = True) -> None:
