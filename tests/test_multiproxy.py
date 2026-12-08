@@ -3402,3 +3402,21 @@ def test_610_review_t2_restart_preserves_capture_false_at_every_wire_hop(tmp_pat
                and r["sha256"] is None for r in hops)
     assert secret not in json.dumps(records)
     assert "recovered launch-spec" not in json.dumps(records)
+
+
+def test_610_review_t1_relist_dead_peer_then_call_by_bare_name(tmp_path, monkeypatch):
+    def drive(request, answer, out):
+        yield request(2, "tools/list")
+        assert answer(2)["result"]["tools"][0]["name"] == "lookup"
+        yield request(10, "tools/call", {"name": "lookup"})
+        assert answer(10)["error"]["code"] == -32001
+        started = time.monotonic()
+        yield request(3, "tools/list")
+        assert answer(3)["result"]["tools"][0]["name"] == "lookup"
+        assert time.monotonic() - started < 0.2
+        assert len((tmp_path / "starts.jsonl").read_text().splitlines()) == 1
+        yield request(11, "tools/call", {"name": "lookup"})
+        assert answer(11)["result"]["content"][0]["text"] == "recovered launch-spec"
+
+    _, starts, _, _ = _restart_session(tmp_path, monkeypatch, "stable", drive)
+    assert len(starts) == 2
