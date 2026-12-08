@@ -3524,3 +3524,52 @@ def test_610_review_t4_shutdown_during_replacement_creation(monkeypatch, pause_a
         router.close_senders()
         for transport in [p.transport for p in router.peers] + spawned:
             transport.close()
+
+
+def test_610_review_t5_worker_start_failure_answers_all_queued_calls(monkeypatch):
+    import terse.multiproxy as mp
+
+    router, out = _review_dead_stdio_router()
+    entered, release = threading.Event(), threading.Event()
+    timers = []
+    original_queue, original_start = router._queue_restart, mp.Thread.start
+
+    def delayed_queue(idx):
+        if threading.current_thread() is first:
+            entered.set()
+            assert release.wait(2)
+        original_queue(idx)
+
+    def fail_worker_start(thread):
+        if thread._target == router._restart_peer:
+            timers.extend(router._routed_timers.values())
+            raise RuntimeError("cannot start restart worker")
+        original_start(thread)
+
+    def call(mid):
+        router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                             "method": "tools/call",
+                                             "params": {"name": "kb__lookup"}}))
+
+    monkeypatch.setattr(router, "_queue_restart", delayed_queue)
+    monkeypatch.setattr(mp.Thread, "start", fail_worker_start)
+    first = threading.Thread(target=call, args=(11,))
+    try:
+        first.start()
+        assert entered.wait(1)
+        call(12)
+        assert {m["id"] for m in _lines(out)} == {11, 12}
+        assert not router._routed_timers
+        assert not router._restart_waiting
+        assert not router._restart_threads
+        assert all(timer.finished.is_set() for timer in timers)
+        release.set()
+        first.join(timeout=1)
+        assert sorted(m["id"] for m in _lines(out)) == [11, 12]
+    finally:
+        release.set()
+        first.join(timeout=3)
+        router.cancel_timers()
+        router.close_senders()
+        for peer in router.peers:
+            peer.transport.close()
