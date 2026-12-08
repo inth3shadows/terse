@@ -3137,7 +3137,7 @@ for line in sys.stdin:
 
 
 def _restart_session(tmp_path, monkeypatch, mode, drive, *, routed_timeout=None,
-                     snapshot=False):
+                     snapshot=False, policy=PLAIN_POLICY, wire_log=None):
     import terse.multiproxy as mp
 
     monkeypatch.setattr(mp, "RESTART_BACKOFF", 0.06)
@@ -3182,8 +3182,9 @@ def _restart_session(tmp_path, monkeypatch, mode, drive, *, routed_timeout=None,
         yield json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
         yield from drive(request, answer, out)
 
-    assert run_multi_proxy(str(cfg), PLAIN_POLICY, stdin=client(), stdout=out,
-                           broadcast_timeout=0.4, routed_timeout=routed_timeout) == 0
+    assert run_multi_proxy(str(cfg), policy, stdin=client(), stdout=out,
+                           broadcast_timeout=0.4, routed_timeout=routed_timeout,
+                           wire_log=wire_log) == 0
     starts = [json.loads(s) for s in (tmp_path / "starts.jsonl").read_text().splitlines()]
     requests = tmp_path / "requests.jsonl"
     sent = [json.loads(s) for s in requests.read_text().splitlines()] if requests.exists() else []
@@ -3378,3 +3379,26 @@ def test_610_changed_tools_notification_can_be_relisted_immediately(tmp_path, mo
         assert answer(77)["result"]["tools"] == [{"name": "lookup", "description": "2"}]
 
     _restart_session(tmp_path, monkeypatch, "changed", drive)
+
+
+def test_610_review_t2_restart_preserves_capture_false_at_every_wire_hop(tmp_path, monkeypatch):
+    secret = "private-restart-argument"
+    wire_dir = tmp_path / "wire"
+    policy = Policy(rules=[Rule("lookup", TIERS, capture=False)])
+
+    def drive(request, answer, out):
+        yield request(10, "tools/call", {"name": "kb__lookup"})
+        assert answer(10)["error"]["code"] == -32001
+        yield request(11, "tools/call", {"name": "kb__lookup", "arguments": {"q": secret}})
+        assert answer(11)["result"]["content"][0]["text"] == "recovered launch-spec"
+
+    _restart_session(tmp_path, monkeypatch, "stable", drive, policy=policy,
+                     wire_log=str(wire_dir))
+    records = [json.loads(line) for p in wire_dir.glob("*/*.jsonl")
+               for line in p.read_text().splitlines()]
+    hops = [r for r in records if r.get("jsonrpc_id") == 11]
+    assert {r["hop"] for r in hops} == {"client_in", "server_out", "server_in", "client_out"}
+    assert all(r["capture_status"] == "excluded_by_policy" and r["line"] is None
+               and r["sha256"] is None for r in hops)
+    assert secret not in json.dumps(records)
+    assert "recovered launch-spec" not in json.dumps(records)
