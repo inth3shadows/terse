@@ -256,7 +256,7 @@ def test_without_a_snapshot_initialize_blocks_as_today_and_one_is_written(tmp_pa
     finally:
         assert c.close() == 0
     assert init_s > DELAY - FAST                        # waited on the slow peer, as today
-    assert "tools" not in init["result"]["capabilities"]  # no listChanged claim on this path
+    assert init["result"]["capabilities"]["tools"]["listChanged"] is True  # stdio recovery
     assert _names(listed) == ["fast.tool", "slow.tool"]
     snap = json.loads(path.read_text(encoding="utf-8"))
     assert snap["fingerprint"] == _fp(cfg)
@@ -553,7 +553,7 @@ def test_a_different_client_protocol_version_takes_the_blocking_path(tmp_path):
     finally:
         assert c.close() == 0
     assert init_s > DELAY - FAST
-    assert "tools" not in init["result"]["capabilities"]
+    assert init["result"]["capabilities"]["tools"]["listChanged"] is True
     assert json.loads(_path(cfg).read_text(encoding="utf-8"))["protocol"] == "2024-11-05"
 
 

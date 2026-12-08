@@ -13,7 +13,20 @@ fails that pull request until the section has moved.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+- The multi-peer proxy restarts an exited stdio peer on the next routed call (#610),
+  replaying its handshake privately before forwarding the call. Restarts use exponential
+  backoff and stop after three attempts within five minutes; restarting the client
+  recovers a peer that gave up. Tool changes after recovery trigger `tools/list_changed`.
+  Broadcasts still skip dead peers, and shutdown never starts a restart. HTTP peers keep
+  their existing behavior.
+- Cold initialize now advertises `tools.listChanged=true` whenever a restartable stdio
+  peer is configured, including prompts-only peers, so clients can receive tool-list
+  changes after recovery. This deliberately extends the snapshot path's capability
+  advertisement to cold sessions (#610).
+- Cold initialize now advertises `prompts.listChanged=true` when a restartable stdio
+  peer declares prompts, so clients refresh retained prompts after recovery gives up
+  (#610).
 
 ## [0.52.1] - 2026-12-03
 

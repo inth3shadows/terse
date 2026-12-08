@@ -70,7 +70,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from threading import Lock, Thread
@@ -110,7 +110,7 @@ from .stats import (
     default_stats_log,
     router_ledger_label,
 )
-from .transport import Transport, build_transport
+from .transport import StdioTransport, Transport, build_transport
 from .wirelog import (
     WireTap,
     may_exclude,
@@ -135,6 +135,13 @@ BROADCAST_TIMEOUT = 30.0
 # without one: when its reader hits EOF, every call still pending on it is answered
 # (`Router.peer_exited`). `--routed-timeout SECONDS` restores a cap for whoever wants one.
 ROUTED_TIMEOUT: float | None = None
+
+# Stdio recovery is demand-driven, with a fixed handshake deadline even when tool
+# calls have no timeout. Hitting the rolling-window cap latches until client restart.
+RESTART_TIMEOUT = 10.0
+RESTART_BACKOFF = 0.5
+RESTART_LIMIT = 3
+RESTART_WINDOW = 300.0
 
 # `Router._routed_timers.pop` default: tells "not pending" apart from "pending, no timer".
 _NOT_PENDING: Any = object()
@@ -218,6 +225,7 @@ class Peer:
     name: str
     transport: Transport
     inter: Interceptor
+    spec: DownstreamSpec | None = None
 
 
 @dataclass
@@ -401,6 +409,8 @@ class _PendingBroadcast:
     client_id: Any
     seq: int
     remaining: set[int]
+    # Keep dead incarnations excluded even if the peer restarts before other replies.
+    exited: set[int] = field(default_factory=set)
     # The router-local sequence number this broadcast is keyed by in `_pending`. Carried
     # on the object (not just as the dict key) so a merge can tell whether it is installing
     # a listing NEWER than the one already installed — see `_merge_tools_list` (#168).
@@ -668,10 +678,11 @@ class _PeerSender:
         self._thread = Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def send(self, line: str, origin: str | None = None) -> None:
+    def send(self, line: str, origin: str | None = None, *,
+             wire_context: str | None = None) -> None:
         # The exclusion decision of the client (or peer) line this send derives from is
         # taken HERE, on the producing thread, and carried to the worker's tap.
-        ctx = self._wire.context() if self._wire is not None else None
+        ctx = wire_context or (self._wire.context() if self._wire is not None else None)
         try:
             self._q.put_nowait((line, origin, ctx))
         except queue.Full:
@@ -845,11 +856,10 @@ class Router:
         # `dict` mutated in place would not be safe; do not "optimize" these into
         # `.update()` calls.)
         #
-        # The table is exactly what the most recent listing advertised — no carrying
-        # names forward from peers that missed it. That was tried and withdrawn
-        # (terse#178); it made every install a read-modify-write over shared state and
-        # cost more defects than it closed. A client can only call what it was told about,
-        # so a peer missing from a listing is missing from the client's tool list too.
+        # The table is exactly what the most recent listing advertised. Live peers
+        # that miss a listing contribute nothing (terse#178). Known-dead peers that
+        # can still restart retain their last tools/prompts in the listing itself,
+        # so advertised bare names keep reaching the on-demand recovery path (#610).
         #
         # WRITERS still hold `_route_lock`, for ORDERING rather than for the assignment
         # itself. Two listings with different client ids are concurrently pending
@@ -978,10 +988,23 @@ class Router:
         # `_routed_timed_out_ttl`, not by population count (see `_ROUTED_TIMED_OUT_MAX`).
         self._routed_timed_out: OrderedDict[tuple[int, Any], float] = OrderedDict()
         self._routed_timed_out_ttl = (routed_timeout or broadcast_timeout) * 4
-        # Peers whose reader hit EOF: a call routed to one is answered at once, since
-        # nothing will ever reply to it.
+        # Peers whose reader hit EOF: broadcasts skip them; routed stdio calls can
+        # request a private restart while all other calls fail immediately.
         self._exited_peers: set[int] = set()
         self._warned_exit: set[int] = set()   # peers whose exit has been logged once
+        self._initialize_params: dict | None = None
+        self._restart_history: dict[int, list[float]] = {}
+        self._restart_last_exit: dict[int, float] = {}
+        self._restart_gave_up: set[int] = set()
+        self._restart_reason: dict[int, str] = {}
+        self._restart_waiting: dict[int, dict[Any, tuple[str, str | None]]] = {}
+        self._restart_threads: dict[int, Thread] = {}
+        self._reader_threads: list[Thread] = []
+        self._reader_eof: set[int] = set()
+        self._stopping = threading.Event()
+        self._private_replies: dict[tuple[int, str], tuple[threading.Event, dict]] = {}
+        self._listed_tools: dict[int, list] = {}
+        self._listed_prompts: dict[int, list] = {}
 
         # The fast initialize (#270). A broadcast `initialize` waits on the slowest peer
         # (4.2s on the live fleet, 2026-09-26), and a headless client sends its first
@@ -1140,6 +1163,10 @@ class Router:
     def _dispatch_one(self, msg: dict, line: str) -> None:
         method, mid = msg.get("method"), msg.get("id")
 
+        if method == "initialize" and not has_nonobject_params(msg):
+            params = msg.get("params")
+            self._initialize_params = params if isinstance(params, dict) else {}
+
         if method == "tools/call":
             self._route_call(msg)
             return
@@ -1172,6 +1199,16 @@ class Router:
                     if rid is not None and not _bad_id(rid):
                         with self._pending_lock:
                             self._passthrough_ids.pop(rid, None)
+                            # The replacement has not received queued calls yet, so
+                            # forwarding cancellation to live peers cannot cancel them.
+                            # Remove them under the same lock that dispatches replay.
+                            for idx, waiting in self._restart_waiting.items():
+                                if rid in waiting:
+                                    del waiting[rid]
+                                    timer = self._routed_timers.pop((idx, rid), None)
+                                    if timer is not None:
+                                        timer.cancel()
+                            self._routed_cv.notify_all()
                 self._broadcast_notification(line)
                 if method == "notifications/initialized":
                     self._client_initialized()
@@ -1408,13 +1445,38 @@ class Router:
         # but one worth failing safe against).
         with self._pending_lock:
             exited = idx in self._exited_peers
-            if not exited:
+            restart = exited and self._can_restart(idx)
+            if not exited or restart:
+                if restart and timer is None:
+                    timer = threading.Timer(RESTART_TIMEOUT, self._timeout_routed_call,
+                                            args=(mid, idx), kwargs={"restart": True})
+                    timer.daemon = True
                 prior = self._routed_timers.pop(key, None)
                 if prior is not None:
                     prior.cancel()
                 self._routed_timers[key] = timer
+                if restart:
+                    waiting = self._restart_waiting.setdefault(idx, {})
+                    if len(waiting) >= _PEER_QUEUE_MAX:
+                        del self._routed_timers[key]
+                        raise RuntimeError("peer restart queue full")
+                    waiting[mid] = (line, self.wire.context() if self.wire is not None else None)
         if exited:
-            self._answer_routed(idx, mid, "exited before answering", origin="peer_exit")
+            if restart:
+                try:
+                    if timer is not None:
+                        timer.start()
+                    self._queue_restart(idx)
+                except BaseException:
+                    with self._pending_lock:
+                        self._routed_timers.pop(key, None)
+                        self._restart_waiting.get(idx, {}).pop(mid, None)
+                        self._routed_cv.notify_all()
+                    if timer is not None:
+                        timer.cancel()
+                    raise
+            else:
+                self._answer_routed(idx, mid, self._dead_reason(idx), origin="peer_exit")
             return
         # Undo the registration if the send cannot happen (#511): the caller's catch-all
         # answers -32603, and a still-registered entry would be answered again later.
@@ -1430,6 +1492,246 @@ class Router:
             if timer is not None:
                 timer.cancel()
             raise
+
+    def _can_restart(self, idx: int) -> bool:
+        peer = self.peers[idx]
+        return (isinstance(peer.transport, StdioTransport) and peer.spec is not None
+                and self._initialize_params is not None and not self._stopping.is_set()
+                and not self.client_gone and idx not in self._restart_gave_up)
+
+    def _dead_reason(self, idx: int) -> str:
+        why = self._restart_reason.get(idx, "exited before answering")
+        if idx in self._restart_gave_up:
+            why = f"gave up restarting after {RESTART_LIMIT} attempts in {RESTART_WINDOW:g}s; {why}"
+        elif self._can_restart(idx):
+            return f"{why}; the next routed call attempts peer recovery"
+        return f"{why}; restarting the client recovers this peer"
+
+    def _queue_restart(self, idx: int) -> None:
+        left = []
+        with self._pending_lock:
+            if idx in self._restart_threads or not self._restart_waiting.get(idx):
+                return
+            worker = Thread(target=self._restart_peer, args=(idx,), daemon=True)
+            self._restart_threads[idx] = worker
+            try:
+                worker.start()
+            except Exception as exc:
+                del self._restart_threads[idx]
+                self._restart_reason[idx] = f"could not start recovery: {_clip(str(exc))}"
+                waiting = self._restart_waiting.pop(idx, {})
+                left = [(mid, self._routed_timers.pop((idx, mid))) for mid in waiting
+                        if (idx, mid) in self._routed_timers]
+                self._routed_cv.notify_all()
+        for mid, timer in left:
+            if timer is not None:
+                timer.cancel()
+            self._answer_routed(idx, mid, self._dead_reason(idx), origin="peer_exit")
+
+    def start_peer_reader(self, idx: int) -> Thread:
+        """Capture this incarnation: an old reader must never retire its replacement."""
+        peer = self.peers[idx]
+        transform = self.from_peer(idx)
+
+        def current(line: str) -> Any:
+            if self.peers[idx] is not peer:
+                return SWALLOW
+            return transform(line)
+
+        reader = Thread(target=_peer_reader,
+                        args=(peer, self.peer_sink(), current, self.out_lock, self.wire,
+                              partial(self.peer_exited, idx, peer.transport)), daemon=True)
+        with self._pending_lock:
+            self._reader_threads = [t for t in self._reader_threads if t.is_alive()]
+            self._reader_threads.append(reader)
+            try:
+                reader.start()
+            except BaseException:
+                self._reader_threads.remove(reader)
+                raise
+        return reader
+
+    def _private_request(self, idx: int, method: str, params: dict,
+                         deadline: float) -> dict:
+        event = threading.Event()
+        reply: dict = {}
+        with self._pending_lock:
+            if self._stopping.is_set():
+                raise RuntimeError("peer recovery stopped during shutdown")
+            if idx in self._reader_eof:
+                raise RuntimeError(f"restart {method} failed (peer exited)")
+            seq = self._broadcast_seq
+            self._broadcast_seq += 1
+            mid = f"terse-restart-{seq}-{idx}"
+            self._private_replies[idx, mid] = (event, reply)
+        try:
+            self._write_peer(idx, json.dumps({"jsonrpc": "2.0", "id": mid,
+                                             "method": method, "params": params}),
+                             "router_internal")
+            if not event.wait(max(0, deadline - time.monotonic())):
+                raise RuntimeError(f"restart {method} timed out")
+            result = reply.get("result")
+            if not isinstance(result, dict):
+                error = reply.get("error")
+                if method == "tools/list" and isinstance(error, dict) and error.get("code") == -32601:
+                    return {"tools": []}  # prompts-only peers need no tools capability
+                raise RuntimeError(f"restart {method} failed (peer exited or refused handshake)")
+            return result
+        finally:
+            with self._pending_lock:
+                self._private_replies.pop((idx, mid), None)
+
+    def _restart_peer(self, idx: int) -> None:
+        """One attempt per demand, shared by calls arriving during that attempt.
+
+        Waiting calls stay in the normal pending map, so their timer or the shutdown
+        drain can claim them. EOF only claims calls already dispatched to a process.
+        Private handshakes bypass Interceptor.note_request: a peer restart is not a
+        client reconnect and must not clear the shared retrieve store or primer latch.
+        """
+        ready = False
+        gave_up = False
+        failure: str | None = None
+        replacement: Peer | None = None
+        try:
+            budget = min(RESTART_TIMEOUT, self.routed_timeout or RESTART_TIMEOUT)
+            deadline = time.monotonic() + budget
+            with self._pending_lock:
+                history = self._restart_history.setdefault(idx, [])
+                history[:] = [t for t in history if time.monotonic() - t < RESTART_WINDOW]
+                if self._stopping.is_set() or not self._restart_waiting.get(idx):
+                    return
+                if len(history) >= RESTART_LIMIT:
+                    self._restart_gave_up.add(idx)
+                    gave_up = True
+                    return
+                delay = (max(0, self._restart_last_exit[idx]
+                             + RESTART_BACKOFF * 2 ** (len(history) - 1)
+                             - time.monotonic()) if history else 0)
+            if self._stopping.wait(min(delay, budget)):
+                return
+            with self._pending_lock:
+                waiting = self._restart_waiting.get(idx, {})
+                if self._stopping.is_set() or not waiting:
+                    return
+                if time.monotonic() >= deadline:
+                    # Timed-out calls remain queued until this worker drains them;
+                    # cancellations remove them. Count only an actual missed demand.
+                    history.append(time.monotonic())
+                    raise RuntimeError("restart backoff exceeded deadline")
+                if not any((idx, mid) in self._routed_timers for mid in waiting):
+                    return
+            old = self.peers[idx]
+            spec = old.spec
+            assert spec is not None
+            self._senders[idx].close()
+            old.transport.close()
+            with self._pending_lock:
+                if self._stopping.is_set() or not any(
+                        (idx, mid) in self._routed_timers
+                        for mid in self._restart_waiting.get(idx, {})):
+                    return
+                # Reaching process creation is an attempt even if spawning raises.
+                # Cancellation and shutdown before this point consume no attempt.
+                history.append(time.monotonic())
+            try:
+                transport = build_transport(spec.target, env=spec.env, cwd=spec.cwd)
+            except OSError:
+                with self._pending_lock:
+                    self._restart_last_exit[idx] = time.monotonic()
+                raise
+            replacement = Peer(old.name, transport, old.inter, spec)
+            with self._pending_lock:
+                # Process creation may have raced teardown. Keep this child local so
+                # finally reaps it even if close_senders already finished its join.
+                if self._stopping.is_set():
+                    return
+                self.peers[idx] = replacement
+                self._reader_eof.discard(idx)
+                self._senders[idx] = _PeerSender(transport, debug=self.debug,
+                                                 wire=self.wire, peer=old.name)
+            if self.wire is not None:
+                self.wire.event("peer_start", peer=old.name, pid=_peer_pid(replacement))
+            self.start_peer_reader(idx)
+            self.end_warm()
+            with self._snap_lock:
+                self._live_parts.clear()  # never persist a mix of process incarnations
+            self._private_request(idx, "initialize", self._initialize_params or {}, deadline)
+            self._write_peer(idx, json.dumps({"jsonrpc": "2.0",
+                                              "method": "notifications/initialized"}),
+                             "router_internal")
+            listing = self._private_request(idx, "tools/list", {}, deadline)
+            tools = listing.get("tools")
+            if not isinstance(tools, list):
+                raise RuntimeError("restart tools/list returned a malformed list")
+            with self._pending_lock:
+                if self._stopping.is_set():
+                    return
+                # EOF can follow the private listing reply immediately. Do not revive
+                # a process whose reader has already finished.
+                if idx in self._reader_eof or not _peer_alive(replacement):
+                    raise RuntimeError("restarted peer exited before dispatch")
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("restart handshake exceeded deadline")
+                waiting = self._restart_waiting.get(idx, {})
+                for mid, (line, wire_context) in waiting.items():
+                    if (idx, mid) in self._routed_timers:
+                        if self.routed_timeout is None:
+                            timer = self._routed_timers[idx, mid]
+                            if timer is not None:
+                                timer.cancel()
+                            self._routed_timers[idx, mid] = None
+                        self._write_peer(idx, line, wire_context=wire_context)
+                self._exited_peers.discard(idx)
+                self._warned_exit.discard(idx)
+                self._restart_reason.pop(idx, None)
+                self._restart_waiting.pop(idx, None)
+                ready = True
+            with self._route_lock:
+                changed = self._tool_state[0] >= 0 and self._listed_tools.get(idx, []) != tools
+                self._listed_tools[idx] = tools
+            if changed:
+                self._write_client(json.dumps({"jsonrpc": "2.0",
+                                               "method": "notifications/tools/list_changed"}),
+                                   origin="router_internal")
+        except Exception as exc:  # one broken peer cannot end this worker silently
+            failure = _clip(str(exc))
+        finally:
+            if not ready and replacement is not None:
+                replacement.transport.close()
+            left = []
+            with self._pending_lock:
+                if not ready:
+                    self._exited_peers.add(idx)
+                    if failure is not None:
+                        previous = self._restart_reason.get(idx, "peer exited")
+                        if failure not in previous:
+                            self._restart_reason[idx] = _clip(f"{failure}; {previous}")
+                    waiting = self._restart_waiting.pop(idx, {})
+                    left = [(mid, self._routed_timers.pop((idx, mid))) for mid in waiting
+                            if (idx, mid) in self._routed_timers]
+                    self._routed_cv.notify_all()
+                self._restart_threads.pop(idx, None)
+                again = ready and bool(self._restart_waiting.get(idx))
+            if gave_up:
+                sys.stderr.write(f"[terse-multiproxy] peer {self.peers[idx].name!r} "
+                                 "gave up restarting; its surfaces vanish from later listings\n")
+                # Clients still know the retained names until they re-list. Tell
+                # them to refresh only surfaces that actually advertised this peer.
+                with self._route_lock:
+                    notes = [f"notifications/{key}/list_changed"
+                             for key, state in (("tools", self._tool_state),
+                                                ("prompts", self._prompt_state))
+                             if any(owner == idx for owner, _ in state[1].values())]
+                for note in notes:
+                    self._write_client(json.dumps({"jsonrpc": "2.0", "method": note}),
+                                       origin="router_internal")
+            for mid, timer in left:
+                if timer is not None:
+                    timer.cancel()
+                self._answer_routed(idx, mid, self._dead_reason(idx), origin="peer_exit")
+            if again:
+                self._queue_restart(idx)
 
     def _broadcast(self, msg: dict, kind: str,
                    on_done: Callable[[_PendingBroadcast], None] | None = None) -> None:
@@ -1458,7 +1760,8 @@ class Router:
                 if prior is not None and prior.timer is not None:
                     prior.timer.cancel()
             pb = _PendingBroadcast(kind=kind, client_id=client_id, seq=seq,
-                                   remaining=set(range(len(self.peers))), on_done=on_done)
+                                   remaining=set(range(len(self.peers))), on_done=on_done,
+                                   exited=set(self._exited_peers))
             self._pending[seq] = pb
             if on_done is None:
                 self._active_seq[client_id] = seq
@@ -1476,7 +1779,7 @@ class Router:
             with self._pending_lock:
                 # Every peer still owed an answer has already exited (or there was no
                 # live one to begin with): merge now instead of waiting out the timer.
-                only_dead = not pb.done and pb.remaining <= self._exited_peers
+                only_dead = not pb.done and pb.remaining <= pb.exited
             if only_dead:
                 self._finish_broadcast(seq)
         except BaseException:
@@ -1503,8 +1806,10 @@ class Router:
                  on_done: Callable[[_PendingBroadcast], None] | None) -> None:
         """Send broadcast `seq` to every peer under its broadcast-local ids."""
         for i, peer in enumerate(self.peers):
-            if i in self._exited_peers:
-                continue   # its stdin is gone; `_broadcast` does not wait on it either
+            with self._pending_lock:
+                pb = self._pending.get(seq)
+                if pb is None or i in pb.exited:
+                    continue
             rewritten = dict(msg)
             rewritten["id"] = f"terse-b{seq}-{i}"
             line = json.dumps(rewritten, separators=(",", ":"), ensure_ascii=False)
@@ -1526,14 +1831,19 @@ class Router:
                              else "router_internal")
 
     def _broadcast_notification(self, line: str) -> None:
-        for sender in self._senders:
-            sender.send(line)
+        for idx, sender in enumerate(self._senders):
+            if idx not in self._exited_peers:
+                sender.send(line)
 
-    def _write_peer(self, idx: int, line: str, origin: str | None = None) -> None:
+    def _write_peer(self, idx: int, line: str, origin: str | None = None, *,
+                    wire_context: str | None = None) -> None:
         # Enqueued to the peer's own background sender (#5): never blocks this thread
         # on a peer's network round-trip, so one slow HTTP peer can't stall routing to
         # any OTHER peer — see _PeerSender's docstring.
-        self._senders[idx].send(line, origin)
+        if wire_context is None:
+            self._senders[idx].send(line, origin)
+        else:
+            self._senders[idx].send(line, origin, wire_context=wire_context)
 
     def _write_client(self, line: str, *, status: str = "synthesized",
                       origin: str = "router", translate: bool = True) -> None:
@@ -1605,6 +1915,13 @@ class Router:
         client->server fan-out loop and `drain_pending_broadcasts` finish, before
         `run_multi_proxy` tears the peers' transports down — so no sender is still
         mid-write when its transport closes underneath it."""
+        self._stopping.set()
+        with self._pending_lock:
+            workers = list(self._restart_threads.values())
+            for event, _ in self._private_replies.values():
+                event.set()
+        for worker in workers:
+            worker.join(timeout=RESTART_TIMEOUT + 1)
         for sender in self._senders:
             sender.close()
 
@@ -1640,7 +1957,19 @@ class Router:
                                      f"{_short(msg.get('id'))} or method "
                                      f"{_short(msg.get('method'))}; dropped\n")
                 return SWALLOW
+            if (isinstance(msg, dict)
+                    and msg.get("method") == "notifications/tools/list_changed"
+                    and peer_idx in self._restart_threads):
+                return SWALLOW  # the private tools probe decides whether to notify
             if isinstance(msg, dict) and msg.get("id") is not None:
+                if msg.get("method") is None:
+                    with self._pending_lock:
+                        private = self._private_replies.get((peer_idx, msg["id"]))
+                        if private is not None:
+                            event, reply = private
+                            reply.update(msg)
+                            event.set()
+                            return SWALLOW
                 if self._maybe_collect(peer_idx, msg):
                     return SWALLOW  # a broadcast-local-id reply: never forwarded as-is
                 if (msg.get("method") is not None
@@ -1744,7 +2073,7 @@ class Router:
             # A peer that has exited will never answer: waiting on it only stalls the
             # merge to the full timeout. `remaining` itself keeps it, so `_record` still
             # refuses to snapshot a listing that lacks it.
-            remaining_empty = pb.remaining <= self._exited_peers
+            remaining_empty = pb.remaining <= pb.exited
         if remaining_empty:
             self._finish_broadcast(seq)
         return True
@@ -1794,31 +2123,49 @@ class Router:
             self._answer_routed(idx, mid, "timed out (no reply before the client "
                                 "disconnected)", origin="timeout", cancel=True)
 
-    def peer_exited(self, idx: int) -> None:
+    def peer_exited(self, idx: int, transport: Transport | None = None) -> None:
         """Peer `idx`'s reader hit EOF: nothing will answer its pending routed calls, so
-        answer each with -32001 now, and any later call to it at once. This is what
-        bounds a routed call to a dead peer when there is no `routed_timeout`."""
+        answer each with -32001 now. Later routed calls can restart a stdio peer;
+        broadcasts always skip dead incarnations, including during recovery."""
         with self._pending_lock:
+            if transport is not None and self.peers[idx].transport is not transport:
+                return
             self._exited_peers.add(idx)
-            gone = [key for key in self._routed_timers if key[0] == idx]
+            self._reader_eof.add(idx)
+            self._restart_last_exit[idx] = time.monotonic()
+            proc = getattr(self.peers[idx].transport, "proc", None)
+            code = proc.poll() if proc is not None else None
+            self._restart_reason[idx] = ("exited before answering" if code is None
+                                         else f"exited before answering (exit code {code})")
+            for (peer_idx, _), (event, _) in self._private_replies.items():
+                if peer_idx == idx:
+                    event.set()
+            waiting = self._restart_waiting.get(idx, {})
+            gone = [key for key in self._routed_timers
+                    if key[0] == idx and key[1] not in waiting]
             left = [(key, self._routed_timers.pop(key)) for key in gone]
             if left:
                 self._routed_cv.notify_all()
             # A broadcast still waiting on this peer would otherwise sit until its full
             # timeout (30s) — and so would every later ping/listing (#582). Finish any
             # whose only outstanding peers are now all dead.
+            for pb in self._pending.values():
+                if idx in pb.remaining:
+                    pb.exited.add(idx)
             stalled = [seq for seq, pb in self._pending.items()
                        if not pb.done and idx in pb.remaining
-                       and pb.remaining <= self._exited_peers]
+                       and pb.remaining <= pb.exited]
         for (_, mid), timer in left:
             if timer is not None:
                 timer.cancel()
-            self._answer_routed(idx, mid, "exited before answering", origin="peer_exit")
+            self._answer_routed(idx, mid, self._dead_reason(idx), origin="peer_exit")
         if idx not in self._warned_exit:
             self._warned_exit.add(idx)
+            listing_effect = ("tools and prompts stay listed for recovery; "
+                              "resources vanish from later listings" if self._can_restart(idx)
+                              else "its surfaces vanish from later listings")
             sys.stderr.write(f"[terse-multiproxy] peer {self.peers[idx].name!r} exited; "
-                             "broadcasts no longer wait on it (its tools, prompts and "
-                             "resources are missing from later listings)\n")
+                             f"broadcasts no longer wait on this incarnation; {listing_effect}\n")
         for seq in stalled:
             # One merge failing must not skip the rest (they would fall back to their
             # full timeout), nor escape into the reader thread's `finally`.
@@ -1842,7 +2189,7 @@ class Router:
                          "the proxy\n")
         self._finish_broadcast(seq)
 
-    def _timeout_routed_call(self, mid: Any, peer_idx: int) -> None:
+    def _timeout_routed_call(self, mid: Any, peer_idx: int, *, restart: bool = False) -> None:
         """Fires if a routed (single-peer) call's target peer never replies within
         `routed_timeout` — the routed-call counterpart to `_timeout_broadcast`.
         Whichever side (this timer, or the real reply in `from_peer`) wins the race to
@@ -1851,6 +2198,10 @@ class Router:
         late real reply is swallowed instead of double-answering the client."""
         key = (peer_idx, mid)
         with self._pending_lock:
+            waiting = mid in self._restart_waiting.get(peer_idx, {})
+            if restart and (not waiting or self._routed_timers.get(key)
+                            is not threading.current_thread()):
+                return  # recovery cancelled its temporary timer before dispatch
             if self._routed_timers.pop(key, _NOT_PENDING) is _NOT_PENDING:
                 return  # the real reply already arrived and cancelled this timer
             self._routed_cv.notify_all()
@@ -1867,8 +2218,10 @@ class Router:
             # Population cap as a backstop against pathological unbounded growth.
             while len(self._routed_timed_out) > _ROUTED_TIMED_OUT_MAX:
                 self._routed_timed_out.popitem(last=False)
-        self._answer_routed(peer_idx, mid, f"timed out after {self.routed_timeout}s",
-                            origin="timeout", cancel=True)
+        why = f"timed out after {RESTART_TIMEOUT if restart else self.routed_timeout}s"
+        if waiting:
+            why += f" waiting for recovery; {self._dead_reason(peer_idx)}"
+        self._answer_routed(peer_idx, mid, why, origin="timeout", cancel=not waiting)
 
     def _answer_routed(self, peer_idx: int, mid: Any, why: str, *, origin: str,
                        cancel: bool = False) -> None:
@@ -1960,10 +2313,10 @@ class Router:
         protocolVersion `_merge_initialize` takes from them) answer THAT request, not this
         one. The blocking path then negotiates afresh and persists the new pairing.
 
-        `listChanged` is advertised ONLY on this path, since it is the only one on which
-        the router emits list_changed itself: always for tools, and for prompts/resources
-        when the merged capabilities declare that surface at all. A client is entitled to
-        ignore a notification the server never declared, so `_reconcile` sends only these."""
+        This path advertises `listChanged` for tools and for prompts/resources when the
+        merged capabilities declare those surfaces. Stdio recovery also advertises tools
+        and declared prompts changes on the cold path. A client may ignore an undeclared
+        notification, so `_reconcile` sends only those this snapshot handshake advertised."""
         params = msg.get("params")
         requested = params.get("protocolVersion") if isinstance(params, dict) else None
         with self._snap_lock:
@@ -2172,13 +2525,11 @@ class Router:
         index of the peer that owns them, in config order. Pass 1 of the collision-only
         naming used for both tools and prompts.
 
-        A peer that errored, timed out, or replied with an unusable shape simply
-        contributes nothing. The routing table is exactly what this listing advertised
-        (see `_merge_tools_list`), so there is no "did it answer?" distinction to draw
-        here — a peer missing from a listing is missing from the client's tool list too.
-        `_silent_peers` draws that distinction alongside, for the error text only; keeping
-        it out of THIS function is the point, because the moment it reaches routing it is
-        the retention design terse#178 withdrew.
+        A peer that errored, timed out, or replied with an unusable shape
+        contributes nothing. Callers pass a merge-only view that also includes last
+        listed names for known-dead peers that can still restart (#610). Those names
+        are both advertised and routed; no names survive outside the listing view.
+        `_silent_peers` diagnoses the same view without affecting routing.
         """
         out: list[tuple[int, dict]] = []
         for i in range(len(self.peers)):
@@ -2201,16 +2552,17 @@ class Router:
         3's defect came from.* So they are four values here, distinguished at the one place
         that can still see the reply, and never collapsed to a boolean:
 
-          no reply   absent from `pb.parts` — the broadcast completed without it, which
-                     means `_timeout_broadcast` force-completed. Already on stderr.
+          no reply   absent from `pb.parts` — the peer timed out or exited without
+                     restartable retained names. Already reported on stderr.
           error      answered, with a JSON-RPC error. A live peer refusing the method is a
                      different operational problem from a dead one.
           empty      answered with a well-formed EMPTY list. Not a fault at all — a peer is
                      allowed to export nothing — so it is reported without a warning.
           malformed  answered with something that is not a list under `result[key]`.
 
-        This is diagnosis, not routing. `_collect_named` remains the only input to the
-        table, and a peer named here is genuinely absent from the client's tool list — the
+        Callers pass the same merge-only view as `_collect_named`: a dead peer's
+        retained names count as contributions while it can restart. This is diagnosis,
+        not routing. A peer named here is absent from the advertised named entries; the
         point is to say WHY, where today a `-32601` says only "unknown tool" and reads as
         "no such tool ever" for a tool whose peer is alive and merely was slow.
         """
@@ -2373,6 +2725,19 @@ class Router:
             route[exposed] = (idx, bares[i])
         return entries, route, contested
 
+    def _retained_listing(self, pb: _PendingBroadcast, key: str) -> _PendingBroadcast:
+        """Include last advertised names for dead stdio peers in the merge only.
+
+        Bare-name calls must still reach recovery. Live timeouts/errors/empty lists
+        never retain names, and snapshots still require real, complete replies.
+        """
+        with self._route_lock:
+            listed = self._listed_tools if key == "tools" else self._listed_prompts
+            retained = {i: {"result": {key: listed[i]}}
+                        for i in pb.exited if i not in pb.parts and i in listed
+                        and self._can_restart(i)}
+        return replace(pb, parts={**retained, **pb.parts})
+
     def _merge_tools_list(self, pb: _PendingBroadcast) -> dict:
         """Concat every peer's tools under collision-only `{peer}__` prefixes (#168 —
         see `_expose_names`); append the single unprefixed `RETRIEVE_TOOL_DEF` exactly
@@ -2384,10 +2749,11 @@ class Router:
         `RETRIEVE_TOOL` is reserved unconditionally, not just when `has_drop` — a peer
         exporting that name must be qualified either way, since whether the router also
         advertises its own retrieve is a policy detail the client can't see."""
+        listing = self._retained_listing(pb, "tools")
         with self._contested_lock:
             sticky = tuple(self._contested_tools)
         tools, table, contested = self._expose_names(
-            self._collect_named(pb, "tools"),
+            self._collect_named(listing, "tools"),
             reserved=(lossy_mod.RETRIEVE_TOOL, *sticky))
         # Committed OUTSIDE the seq guard below, deliberately: a contested-name fact is not
         # falsified by its listing being superseded. If two peers really did both export
@@ -2398,11 +2764,15 @@ class Router:
         if contested:
             with self._contested_lock:
                 self._contested_tools |= contested
-        silent = self._silent_peers(pb, "tools")
+        silent = self._silent_peers(listing, "tools")
         with self._route_lock:
             if pb.seq >= self._tool_state[0]:
                 self._tool_state = (pb.seq, table, silent)
                 self._tool_entries = list(tools)   # COPY — see __init__
+                self._listed_tools = {
+                    i: part["result"]["tools"] for i, part in listing.parts.items()
+                    if isinstance(part.get("result"), dict)
+                    and isinstance(part["result"].get("tools"), list)}
                 # Warn only for the reasons nothing else warns about. A `no reply` peer was
                 # already named by `_timeout_broadcast`, or by `peer_exited` when it died
                 # (a broadcast completes on arrival, on timeout, or once every outstanding
@@ -2438,13 +2808,15 @@ class Router:
         `primer_latch` the primer attaches lazily to a result instead (#212)."""
         protocol_version: str | None = None
         capabilities: dict = {}
+        restartable_prompts = False
         instructions_parts: list[str] = []
         # Iterate pb.parts in ITS OWN (insertion) order, not range(len(self.peers))
         # (fixed config order) — pb.parts[peer_idx] = msg is only ever written under
         # _pending_lock as each reply genuinely lands (see _maybe_collect), so its
         # insertion order IS true arrival order, matching this method's own
         # "first-arriving"/"arrival order" contract below.
-        for result in (part.get("result") for part in pb.parts.values()):
+        for idx, part in pb.parts.items():
+            result = part.get("result")
             if not isinstance(result, dict):
                 continue
             if protocol_version is None and isinstance(result.get("protocolVersion"), str):
@@ -2452,11 +2824,24 @@ class Router:
             caps = result.get("capabilities")
             if isinstance(caps, dict):
                 capabilities.update(caps)
+                peer = self.peers[idx]
+                if (isinstance(caps.get("prompts"), dict)
+                        and isinstance(peer.transport, StdioTransport) and peer.spec is not None):
+                    restartable_prompts = True
             instr = result.get("instructions")
             if isinstance(instr, str) and instr.strip() and PRIMER_HEAD not in instr:
                 instructions_parts.append(instr)
         if protocol_version is None:
             protocol_version = "2024-11-05"  # every peer errored/timed out — a safe fallback
+        if any(isinstance(p.transport, StdioTransport) and p.spec is not None
+               for p in self.peers):
+            tools_cap = capabilities.get("tools")
+            capabilities["tools"] = {**(tools_cap if isinstance(tools_cap, dict) else {}),
+                                      "listChanged": True}
+        if restartable_prompts:
+            prompts_cap = capabilities.get("prompts")
+            capabilities["prompts"] = {**(prompts_cap if isinstance(prompts_cap, dict) else {}),
+                                        "listChanged": True}
         # ONE primer for the whole router, covering the UNION of what any peer can emit
         # (#168). Peers may carry different policies (`downstreams[].policy`), and a form
         # documented by none of them is a form the client will never see — but a form ANY
@@ -2494,10 +2879,11 @@ class Router:
         here is this surface's own contested-name ratchet — kept in a SEPARATE set from
         the tools one for the same reason: the two namespaces are disjoint, and a name
         contested among prompts must not force a same-named tool to qualify."""
+        listing = self._retained_listing(pb, "prompts")
         with self._contested_lock:
             sticky = tuple(self._contested_prompts)
         prompts, table, contested = self._expose_names(
-            self._collect_named(pb, "prompts"), reserved=sticky)
+            self._collect_named(listing, "prompts"), reserved=sticky)
         if contested:
             with self._contested_lock:
                 self._contested_prompts |= contested
@@ -2511,6 +2897,10 @@ class Router:
                 # to ignore the line that matters on the tools side.
                 self._prompt_state = (pb.seq, table, ())
                 self._prompt_entries = list(prompts)   # COPY — see __init__
+                self._listed_prompts = {
+                    i: part["result"]["prompts"] for i, part in listing.parts.items()
+                    if isinstance(part.get("result"), dict)
+                    and isinstance(part["result"].get("prompts"), list)}
             else:
                 prompts = list(self._prompt_entries)   # see _merge_tools_list
         return {"prompts": prompts}
@@ -2618,7 +3008,7 @@ def _build_peers(specs: list[DownstreamSpec], default_policy: policy_mod.Policy,
                                 shared_primer=primer_latch)
             transport = build_transport(spec.target, headers=spec.headers or None,
                                         env=spec.env, cwd=spec.cwd)
-            peers.append(Peer(name=spec.name, transport=transport, inter=inter))
+            peers.append(Peer(name=spec.name, transport=transport, inter=inter, spec=spec))
     except Exception:
         for peer in peers:
             peer.transport.close()
@@ -2805,13 +3195,8 @@ def run_multi_proxy(
     sigterm_token = _install_sigterm_to_exit()
 
     try:
-        threads = [Thread(target=_peer_reader,
-                          args=(peer, router.peer_sink(), router.from_peer(i), out_lock,
-                                wire, partial(router.peer_exited, i)),
-                          daemon=True)
-                  for i, peer in enumerate(peers)]
-        for t in threads:
-            t.start()
+        for i in range(len(peers)):
+            router.start_peer_reader(i)
 
         # Client->server is a dedicated loop, not a pump thread: fan-out from one source
         # to N destinations is a genuinely different shape than pump's 1:1 line-in/
@@ -2868,7 +3253,7 @@ def run_multi_proxy(
         # still in flight when this function returns.
         for peer in peers:
             peer.transport.half_close()
-        for t in threads:
+        for t in router._reader_threads:
             t.join(timeout=2.0)
         return 0
     finally:
