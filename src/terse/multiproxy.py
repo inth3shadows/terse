@@ -1005,6 +1005,7 @@ class Router:
         self._stopping = threading.Event()
         self._private_replies: dict[tuple[int, str], tuple[threading.Event, dict]] = {}
         self._listed_tools: dict[int, list] = {}
+        self._listed_prompts: dict[int, list] = {}
 
         # The fast initialize (#270). A broadcast `initialize` waits on the slowest peer
         # (4.2s on the live fleet, 2026-09-26), and a headless client sends its first
@@ -2691,6 +2692,20 @@ class Router:
             route[exposed] = (idx, bares[i])
         return entries, route, contested
 
+    def _retained_listing(self, pb: _PendingBroadcast, key: str,
+                          listed: dict[int, list]) -> _PendingBroadcast:
+        """Include last advertised names for dead stdio peers in the merge only.
+
+        Bare-name calls must still reach recovery. Live timeouts/errors/empty lists
+        never retain names, and snapshots still require real, complete replies.
+        """
+        with self._route_lock:
+            retained = {i: {"result": {key: listed[i]}}
+                        for i in pb.exited if i not in pb.parts and i in listed
+                        and isinstance(self.peers[i].transport, StdioTransport)
+                        and self.peers[i].spec is not None}
+        return replace(pb, parts={**retained, **pb.parts})
+
     def _merge_tools_list(self, pb: _PendingBroadcast) -> dict:
         """Concat every peer's tools under collision-only `{peer}__` prefixes (#168 —
         see `_expose_names`); append the single unprefixed `RETRIEVE_TOOL_DEF` exactly
@@ -2702,17 +2717,7 @@ class Router:
         `RETRIEVE_TOOL` is reserved unconditionally, not just when `has_drop` — a peer
         exporting that name must be qualified either way, since whether the router also
         advertises its own retrieve is a policy detail the client can't see."""
-        # An exited, restartable stdio peer still owns its last advertised tools.
-        # Omitting them would strand bare-name calls before they can request recovery.
-        # Only known-dead incarnations qualify: never retain a live peer's timeout,
-        # error or empty reply. Use a merge-only view so snapshots still require real,
-        # complete replies from the current processes.
-        with self._route_lock:
-            retained = {i: {"result": {"tools": self._listed_tools[i]}}
-                        for i in pb.exited if i not in pb.parts and i in self._listed_tools
-                        and isinstance(self.peers[i].transport, StdioTransport)
-                        and self.peers[i].spec is not None}
-        listing = replace(pb, parts={**retained, **pb.parts})
+        listing = self._retained_listing(pb, "tools", self._listed_tools)
         with self._contested_lock:
             sticky = tuple(self._contested_tools)
         tools, table, contested = self._expose_names(
@@ -2832,10 +2837,11 @@ class Router:
         here is this surface's own contested-name ratchet — kept in a SEPARATE set from
         the tools one for the same reason: the two namespaces are disjoint, and a name
         contested among prompts must not force a same-named tool to qualify."""
+        listing = self._retained_listing(pb, "prompts", self._listed_prompts)
         with self._contested_lock:
             sticky = tuple(self._contested_prompts)
         prompts, table, contested = self._expose_names(
-            self._collect_named(pb, "prompts"), reserved=sticky)
+            self._collect_named(listing, "prompts"), reserved=sticky)
         if contested:
             with self._contested_lock:
                 self._contested_prompts |= contested
@@ -2849,6 +2855,10 @@ class Router:
                 # to ignore the line that matters on the tools side.
                 self._prompt_state = (pb.seq, table, ())
                 self._prompt_entries = list(prompts)   # COPY — see __init__
+                self._listed_prompts = {
+                    i: part["result"]["prompts"] for i, part in listing.parts.items()
+                    if isinstance(part.get("result"), dict)
+                    and isinstance(part["result"].get("prompts"), list)}
             else:
                 prompts = list(self._prompt_entries)   # see _merge_tools_list
         return {"prompts": prompts}
