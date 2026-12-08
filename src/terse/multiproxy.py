@@ -1591,6 +1591,7 @@ class Router:
         client reconnect and must not clear the shared retrieve store or primer latch.
         """
         ready = False
+        gave_up = False
         failure: str | None = None
         replacement: Peer | None = None
         try:
@@ -1601,6 +1602,7 @@ class Router:
                 history[:] = [t for t in history if time.monotonic() - t < RESTART_WINDOW]
                 if len(history) >= RESTART_LIMIT:
                     self._restart_gave_up.add(idx)
+                    gave_up = True
                     return
                 if self._stopping.is_set() or not self._restart_waiting.get(idx):
                     return
@@ -1695,6 +1697,17 @@ class Router:
                     self._routed_cv.notify_all()
                 self._restart_threads.pop(idx, None)
                 again = ready and bool(self._restart_waiting.get(idx))
+            if gave_up:
+                # Clients still know the retained names until they re-list. Tell
+                # them to refresh only surfaces that actually advertised this peer.
+                with self._route_lock:
+                    notes = [f"notifications/{key}/list_changed"
+                             for key, state in (("tools", self._tool_state),
+                                                ("prompts", self._prompt_state))
+                             if any(owner == idx for owner, _ in state[1].values())]
+                for note in notes:
+                    self._write_client(json.dumps({"jsonrpc": "2.0", "method": note}),
+                                       origin="router_internal")
             for mid, timer in left:
                 if timer is not None:
                     timer.cancel()
@@ -2702,8 +2715,7 @@ class Router:
         with self._route_lock:
             retained = {i: {"result": {key: listed[i]}}
                         for i in pb.exited if i not in pb.parts and i in listed
-                        and isinstance(self.peers[i].transport, StdioTransport)
-                        and self.peers[i].spec is not None}
+                        and self._can_restart(i)}
         return replace(pb, parts={**retained, **pb.parts})
 
     def _merge_tools_list(self, pb: _PendingBroadcast) -> dict:
