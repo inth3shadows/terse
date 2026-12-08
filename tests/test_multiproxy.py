@@ -3601,13 +3601,38 @@ def test_610_review_t6_cold_capability_change_has_a_release_note():
         router.peers[0].transport.close()
 
 
-def test_610_review_t9_backoff_deadlines_consume_the_attempt_cap(monkeypatch):
+@pytest.mark.parametrize("timer_wins", [False, True])
+def test_610_review_t9_backoff_deadlines_consume_the_attempt_cap(monkeypatch, timer_wins):
     import terse.multiproxy as mp
 
     router, out = _review_dead_stdio_router()
     monkeypatch.setattr(mp, "RESTART_TIMEOUT", 0.02)
     monkeypatch.setattr(mp, "RESTART_BACKOFF", 100)
-    monkeypatch.setattr(router, "_queue_restart", router._restart_peer)
+    release = threading.Event()
+    claimed = {mid: threading.Event() for mid in range(10, 15)}
+    timers = []
+    original_answer = router._answer_routed
+
+    def delayed_answer(idx, mid, why, **kwargs):
+        if isinstance(threading.current_thread(), threading.Timer):
+            claimed[mid].set()
+            assert release.wait(2)
+        original_answer(idx, mid, why, **kwargs)
+
+    def backoff(delay):
+        mid = next(iter(router._restart_waiting[0]))
+        assert claimed[mid].wait(2)
+        return False
+
+    def restart(idx):
+        mid = next(iter(router._restart_waiting[idx]))
+        timers.append(router._routed_timers[idx, mid])
+        router._restart_peer(idx)
+
+    if timer_wins:
+        monkeypatch.setattr(router, "_answer_routed", delayed_answer)
+        monkeypatch.setattr(router._stopping, "wait", backoff)
+    monkeypatch.setattr(router, "_queue_restart", restart)
     router._restart_history[0] = [time.monotonic()]
     try:
         for mid in range(10, 15):
@@ -3618,6 +3643,9 @@ def test_610_review_t9_backoff_deadlines_consume_the_attempt_cap(monkeypatch):
         assert len(router._restart_history[0]) == mp.RESTART_LIMIT
         assert sorted(m["id"] for m in _lines(out)) == list(range(10, 15))
     finally:
+        release.set()
+        for timer in timers:
+            timer.join(timeout=2)
         router.cancel_timers()
         router.close_senders()
         router.peers[0].transport.close()
