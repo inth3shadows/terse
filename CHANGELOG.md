@@ -20,6 +20,10 @@ fails that pull request until the section has moved.
   recovers a peer that gave up. Tool changes after recovery trigger `tools/list_changed`.
   Broadcasts still skip dead peers, and shutdown never starts a restart. HTTP peers keep
   their existing behavior.
+- Cold initialize now advertises `tools.listChanged=true` whenever a restartable stdio
+  peer is configured, including prompts-only peers, so clients can receive tool-list
+  changes after recovery. This deliberately extends the snapshot path's capability
+  advertisement to cold sessions (#610).
 
 ## [0.52.1] - 2026-12-03
 
