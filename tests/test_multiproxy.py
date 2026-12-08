@@ -3138,7 +3138,7 @@ for line in sys.stdin:
 
 
 def _restart_session(tmp_path, monkeypatch, mode, drive, *, routed_timeout=None,
-                     snapshot=False, policy=PLAIN_POLICY, wire_log=None):
+                     snapshot=False):
     import terse.multiproxy as mp
 
     monkeypatch.setattr(mp, "RESTART_BACKOFF", 0.06)
@@ -3183,9 +3183,8 @@ def _restart_session(tmp_path, monkeypatch, mode, drive, *, routed_timeout=None,
         yield json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
         yield from drive(request, answer, out)
 
-    assert run_multi_proxy(str(cfg), policy, stdin=client(), stdout=out,
-                           broadcast_timeout=0.4, routed_timeout=routed_timeout,
-                           wire_log=wire_log) == 0
+    assert run_multi_proxy(str(cfg), PLAIN_POLICY, stdin=client(), stdout=out,
+                           broadcast_timeout=0.4, routed_timeout=routed_timeout) == 0
     starts = [json.loads(s) for s in (tmp_path / "starts.jsonl").read_text().splitlines()]
     requests = tmp_path / "requests.jsonl"
     sent = [json.loads(s) for s in requests.read_text().splitlines()] if requests.exists() else []
@@ -3386,6 +3385,12 @@ def test_610_review_t2_restart_preserves_capture_false_at_every_wire_hop(tmp_pat
     secret = "private-restart-argument"
     wire_dir = tmp_path / "wire"
     policy = Policy(rules=[Rule("lookup", TIERS, capture=False)])
+    original = run_multi_proxy
+
+    def with_wire(config, _policy, **kwargs):
+        return original(config, policy, wire_log=str(wire_dir), **kwargs)
+
+    monkeypatch.setattr(sys.modules[__name__], "run_multi_proxy", with_wire)
 
     def drive(request, answer, out):
         yield request(10, "tools/call", {"name": "kb__lookup"})
@@ -3393,8 +3398,7 @@ def test_610_review_t2_restart_preserves_capture_false_at_every_wire_hop(tmp_pat
         yield request(11, "tools/call", {"name": "kb__lookup", "arguments": {"q": secret}})
         assert answer(11)["result"]["content"][0]["text"] == "recovered launch-spec"
 
-    _restart_session(tmp_path, monkeypatch, "stable", drive, policy=policy,
-                     wire_log=str(wire_dir))
+    _restart_session(tmp_path, monkeypatch, "stable", drive)
     records = [json.loads(line) for p in wire_dir.glob("*/*.jsonl")
                for line in p.read_text().splitlines()]
     hops = [r for r in records if r.get("jsonrpc_id") == 11]
