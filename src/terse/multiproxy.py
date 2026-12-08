@@ -1626,10 +1626,22 @@ class Router:
             assert spec is not None
             self._senders[idx].close()
             old.transport.close()
-            transport = build_transport(spec.target, env=spec.env, cwd=spec.cwd)
+            with self._pending_lock:
+                if self._stopping.is_set() or not any(
+                        (idx, mid) in self._routed_timers
+                        for mid in self._restart_waiting.get(idx, {})):
+                    return
+                # Reaching process creation is an attempt even if spawning raises.
+                # Cancellation and shutdown before this point consume no attempt.
+                history.append(time.monotonic())
+            try:
+                transport = build_transport(spec.target, env=spec.env, cwd=spec.cwd)
+            except OSError:
+                with self._pending_lock:
+                    self._restart_last_exit[idx] = time.monotonic()
+                raise
             replacement = Peer(old.name, transport, old.inter, spec)
             with self._pending_lock:
-                history.append(time.monotonic())  # a replacement process really started
                 # Process creation may have raced teardown. Keep this child local so
                 # finally reaps it even if close_senders already finished its join.
                 if self._stopping.is_set():
