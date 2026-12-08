@@ -3122,7 +3122,8 @@ for line in sys.stdin:
                               "error": {"code": -32601, "message": "no tools"}}), flush=True)
             continue
         result = {"tools": [{"name": "lookup", "description":
-                  str(generation) if mode == "changed" else "stable"}]}
+                  str(generation) if mode == "changed" else
+                  str(min(generation, 2)) if mode == "changed-once" else "stable"}]}
     elif method in ("tools/call", "prompts/get"):
         if generation == 1 or mode == "die-again":
             sys.exit(17)
@@ -3592,3 +3593,81 @@ def test_610_review_t6_cold_capability_change_has_a_release_note():
     finally:
         router.close_senders()
         router.peers[0].transport.close()
+
+
+def test_610_review_t9_backoff_deadlines_consume_the_attempt_cap(monkeypatch):
+    import terse.multiproxy as mp
+
+    router, out = _review_dead_stdio_router()
+    monkeypatch.setattr(mp, "RESTART_TIMEOUT", 0.02)
+    monkeypatch.setattr(mp, "RESTART_BACKOFF", 100)
+    monkeypatch.setattr(router, "_queue_restart", router._restart_peer)
+    router._restart_history[0] = [time.monotonic()]
+    try:
+        for mid in range(10, 15):
+            router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                                 "method": "tools/call",
+                                                 "params": {"name": "kb__lookup"}}))
+        assert 0 in router._restart_gave_up
+        assert len(router._restart_history[0]) == mp.RESTART_LIMIT
+        assert sorted(m["id"] for m in _lines(out)) == list(range(10, 15))
+    finally:
+        router.cancel_timers()
+        router.close_senders()
+        router.peers[0].transport.close()
+
+
+def test_610_review_t9_failure_reason_stays_bounded(monkeypatch):
+    import terse.multiproxy as mp
+
+    router, _ = _review_dead_stdio_router()
+    monkeypatch.setattr(mp, "RESTART_LIMIT", 40)
+    monkeypatch.setattr(mp, "RESTART_BACKOFF", 0)
+    monkeypatch.setattr(router, "_queue_restart", router._restart_peer)
+
+    def fail_build(*args, **kwargs):
+        raise OSError("process creation failed " + "x" * 100)
+
+    monkeypatch.setattr(mp, "build_transport", fail_build)
+    try:
+        for mid in range(10, 40):
+            router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                                 "method": "tools/call",
+                                                 "params": {"name": "kb__lookup"}}))
+        assert len(router._restart_reason[0]) < 500
+    finally:
+        router.cancel_timers()
+        router.close_senders()
+        router.peers[0].transport.close()
+
+
+def test_610_review_t10_unchanged_second_restart_does_not_notify_again(tmp_path, monkeypatch):
+    import terse.multiproxy as mp
+
+    routers = []
+    original = mp.Router.__init__
+
+    def record(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        routers.append(self)
+
+    monkeypatch.setattr(mp.Router, "__init__", record)
+
+    def drive(request, answer, out):
+        yield request(2, "tools/list")
+        answer(2)
+        yield request(10, "tools/call", {"name": "lookup"})
+        answer(10)
+        yield request(11, "tools/call", {"name": "lookup"})
+        assert "result" in answer(11)
+        router = routers[0]
+        transport = router.peers[0].transport
+        transport.proc.terminate()
+        transport.proc.wait(timeout=1)
+        router.peer_exited(0, transport)
+        yield request(12, "tools/call", {"name": "lookup"})
+        assert "result" in answer(12)
+
+    msgs, starts, _, _ = _restart_session(tmp_path, monkeypatch, "changed-once", drive)
+    assert len(starts) == 3
+    assert sum(m.get("method") == "notifications/tools/list_changed" for m in msgs) == 1

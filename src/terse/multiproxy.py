@@ -1599,9 +1599,14 @@ class Router:
                 if len(history) >= RESTART_LIMIT:
                     self._restart_gave_up.add(idx)
                     return
+                if self._stopping.is_set() or not self._restart_waiting.get(idx):
+                    return
                 delay = (max(0, self._restart_last_exit[idx]
                              + RESTART_BACKOFF * 2 ** (len(history) - 1)
                              - time.monotonic()) if history else 0)
+                # A backoff that exhausts the call's deadline is still a failed
+                # recovery attempt; otherwise repeated demands can evade the cap.
+                history.append(time.monotonic())
             if self._stopping.wait(min(delay, budget)):
                 return
             if time.monotonic() >= deadline:
@@ -1610,7 +1615,6 @@ class Router:
                 if self._stopping.is_set() or not any((idx, mid) in self._routed_timers
                            for mid in self._restart_waiting.get(idx, {})):
                     return
-                history.append(time.monotonic())
             old = self.peers[idx]
             spec = old.spec
             assert spec is not None
@@ -1641,8 +1645,6 @@ class Router:
             tools = listing.get("tools")
             if not isinstance(tools, list):
                 raise RuntimeError("restart tools/list returned a malformed list")
-            with self._route_lock:
-                changed = self._tool_state[0] >= 0 and self._listed_tools.get(idx, []) != tools
             with self._pending_lock:
                 if self._stopping.is_set():
                     return
@@ -1665,6 +1667,9 @@ class Router:
                 self._warned_exit.discard(idx)
                 self._restart_waiting.pop(idx, None)
                 ready = True
+            with self._route_lock:
+                changed = self._tool_state[0] >= 0 and self._listed_tools.get(idx, []) != tools
+                self._listed_tools[idx] = tools
             if changed:
                 self._write_client(json.dumps({"jsonrpc": "2.0",
                                                "method": "notifications/tools/list_changed"}),
@@ -1679,7 +1684,7 @@ class Router:
                 if not ready:
                     self._exited_peers.add(idx)
                     if failure is not None:
-                        self._restart_reason[idx] = (
+                        self._restart_reason[idx] = _clip(
                             f"{failure}; {self._restart_reason.get(idx, 'peer exited')}")
                     waiting = self._restart_waiting.pop(idx, {})
                     left = [(mid, self._routed_timers.pop((idx, mid))) for mid in waiting
