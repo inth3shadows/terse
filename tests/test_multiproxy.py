@@ -3751,3 +3751,81 @@ def test_610_review_p2_give_up_notifies_retained_surfaces_once(monkeypatch):
         router.cancel_timers()
         router.close_senders()
         router.peers[0].transport.close()
+
+
+def test_610_review_p3_two_backoff_cancels_do_not_exhaust_attempts(monkeypatch):
+    import terse.multiproxy as mp
+
+    router, out = _review_dead_stdio_router()
+    monkeypatch.setattr(router, "_queue_restart", router._restart_peer)
+    monkeypatch.setattr(mp, "RESTART_TIMEOUT", 2)
+    monkeypatch.setattr(mp, "RESTART_BACKOFF", 100)
+    router._restart_history[0] = [time.monotonic()]
+    history = list(router._restart_history[0])
+    waits, spawned, timers = [], [], []
+    original_build = mp.build_transport
+
+    def wait(delay):
+        waits.append(delay)
+        if len(waits) <= 2:
+            mid = 9 + len(waits)
+            timers.append(router._routed_timers[0, mid])
+            router.route_client_line(json.dumps({"jsonrpc": "2.0",
+                "method": "notifications/cancelled", "params": {"requestId": mid}}))
+        return False
+
+    def build(*args, **kwargs):
+        transport = original_build(*args, **kwargs)
+        spawned.append(transport)
+        return transport
+
+    monkeypatch.setattr(router._stopping, "wait", wait)
+    monkeypatch.setattr(mp, "build_transport", build)
+    monkeypatch.setattr(router, "_private_request", lambda *args: {"tools": []})
+    try:
+        for mid in (10, 11):
+            router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                                 "method": "tools/call",
+                                                 "params": {"name": "kb__lookup"}}))
+        assert router._restart_history[0] == history
+        assert not spawned
+        assert all(timer.finished.is_set() for timer in timers)
+        router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": 12,
+                                             "method": "tools/call",
+                                             "params": {"name": "kb__lookup"}}))
+        assert 0 not in router._restart_gave_up
+        assert len(spawned) == 1
+        assert len(router._restart_history[0]) == len(history) + 1
+        router.from_peer(0)(json.dumps({"jsonrpc": "2.0", "id": 12, "result": {}}))
+        assert [m["id"] for m in _lines(out) if "id" in m] == [12]
+        assert not router._restart_waiting and not router._routed_timers
+    finally:
+        router.cancel_timers()
+        router.close_senders()
+        for transport in [p.transport for p in router.peers] + spawned:
+            transport.close()
+
+
+def test_610_review_p3_shutdown_during_backoff_does_not_count(monkeypatch):
+    import terse.multiproxy as mp
+
+    router, _ = _review_dead_stdio_router()
+    monkeypatch.setattr(router, "_queue_restart", router._restart_peer)
+    router._restart_history[0] = [time.monotonic()]
+    history = list(router._restart_history[0])
+
+    def stop(delay):
+        router._stopping.set()
+        return True
+
+    monkeypatch.setattr(router._stopping, "wait", stop)
+    try:
+        router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": 10,
+                                             "method": "tools/call",
+                                             "params": {"name": "kb__lookup"}}))
+        assert router._restart_history[0] == history
+        assert not router._restart_gave_up
+    finally:
+        router.cancel_timers()
+        router.close_senders()
+        router.peers[0].transport.close()
