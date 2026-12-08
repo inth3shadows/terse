@@ -3796,7 +3796,9 @@ def test_610_review_p3_two_backoff_cancels_do_not_exhaust_attempts(monkeypatch):
         assert 0 not in router._restart_gave_up
         assert len(spawned) == 1
         assert len(router._restart_history[0]) == len(history) + 1
-        router.from_peer(0)(json.dumps({"jsonrpc": "2.0", "id": 12, "result": {}}))
+        reply = router.from_peer(0)(json.dumps({"jsonrpc": "2.0", "id": 12, "result": {}}))
+        assert isinstance(reply, str)
+        router._write_client(reply)
         assert [m["id"] for m in _lines(out) if "id" in m] == [12]
         assert not router._restart_waiting and not router._routed_timers
     finally:

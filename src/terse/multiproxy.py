@@ -1600,25 +1600,27 @@ class Router:
             with self._pending_lock:
                 history = self._restart_history.setdefault(idx, [])
                 history[:] = [t for t in history if time.monotonic() - t < RESTART_WINDOW]
+                if self._stopping.is_set() or not self._restart_waiting.get(idx):
+                    return
                 if len(history) >= RESTART_LIMIT:
                     self._restart_gave_up.add(idx)
                     gave_up = True
                     return
-                if self._stopping.is_set() or not self._restart_waiting.get(idx):
-                    return
                 delay = (max(0, self._restart_last_exit[idx]
                              + RESTART_BACKOFF * 2 ** (len(history) - 1)
                              - time.monotonic()) if history else 0)
-                # A backoff that exhausts the call's deadline is still a failed
-                # recovery attempt; otherwise repeated demands can evade the cap.
-                history.append(time.monotonic())
             if self._stopping.wait(min(delay, budget)):
                 return
-            if time.monotonic() >= deadline:
-                raise RuntimeError("restart backoff exceeded deadline")
             with self._pending_lock:
-                if self._stopping.is_set() or not any((idx, mid) in self._routed_timers
-                           for mid in self._restart_waiting.get(idx, {})):
+                waiting = self._restart_waiting.get(idx, {})
+                if self._stopping.is_set() or not waiting:
+                    return
+                if time.monotonic() >= deadline:
+                    # Timed-out calls remain queued until this worker drains them;
+                    # cancellations remove them. Count only an actual missed demand.
+                    history.append(time.monotonic())
+                    raise RuntimeError("restart backoff exceeded deadline")
+                if not any((idx, mid) in self._routed_timers for mid in waiting):
                     return
             old = self.peers[idx]
             spec = old.spec
@@ -1628,6 +1630,7 @@ class Router:
             transport = build_transport(spec.target, env=spec.env, cwd=spec.cwd)
             replacement = Peer(old.name, transport, old.inter, spec)
             with self._pending_lock:
+                history.append(time.monotonic())  # a replacement process really started
                 # Process creation may have raced teardown. Keep this child local so
                 # finally reaps it even if close_senders already finished its join.
                 if self._stopping.is_set():
