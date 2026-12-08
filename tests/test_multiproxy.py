@@ -3876,3 +3876,26 @@ def test_610_review_p3_shutdown_during_backoff_does_not_count(monkeypatch):
         router.cancel_timers()
         router.close_senders()
         router.peers[0].transport.close()
+
+
+def test_610_review_t8_successful_recovery_clears_the_prior_failure(tmp_path, monkeypatch):
+    import terse.multiproxy as mp
+
+    routers = []
+    original = mp.Router.__init__
+
+    def record(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        routers.append(self)
+
+    monkeypatch.setattr(mp.Router, "__init__", record)
+
+    def drive(request, answer, out):
+        yield request(10, "tools/call", {"name": "kb__lookup"})
+        assert answer(10)["error"]["code"] == -32001
+        assert 0 in routers[0]._restart_reason
+        yield request(11, "tools/call", {"name": "kb__lookup"})
+        assert "result" in answer(11)
+        assert 0 not in routers[0]._restart_reason
+
+    _restart_session(tmp_path, monkeypatch, "stable", drive)

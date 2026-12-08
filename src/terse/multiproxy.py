@@ -1672,6 +1672,7 @@ class Router:
                         self._write_peer(idx, line, wire_context=wire_context)
                 self._exited_peers.discard(idx)
                 self._warned_exit.discard(idx)
+                self._restart_reason.pop(idx, None)
                 self._restart_waiting.pop(idx, None)
                 ready = True
             with self._route_lock:
