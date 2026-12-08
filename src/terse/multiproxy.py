@@ -856,11 +856,10 @@ class Router:
         # `dict` mutated in place would not be safe; do not "optimize" these into
         # `.update()` calls.)
         #
-        # The table is exactly what the most recent listing advertised — no carrying
-        # names forward from peers that missed it. That was tried and withdrawn
-        # (terse#178); it made every install a read-modify-write over shared state and
-        # cost more defects than it closed. A client can only call what it was told about,
-        # so a peer missing from a listing is missing from the client's tool list too.
+        # The table is exactly what the most recent listing advertised. Live peers
+        # that miss a listing contribute nothing (terse#178). Known-dead peers that
+        # can still restart retain their last tools/prompts in the listing itself,
+        # so advertised bare names keep reaching the on-demand recovery path (#610).
         #
         # WRITERS still hold `_route_lock`, for ORDERING rather than for the assignment
         # itself. Two listings with different client ids are concurrently pending
@@ -1701,6 +1700,8 @@ class Router:
                 self._restart_threads.pop(idx, None)
                 again = ready and bool(self._restart_waiting.get(idx))
             if gave_up:
+                sys.stderr.write(f"[terse-multiproxy] peer {self.peers[idx].name!r} "
+                                 "gave up restarting; its surfaces vanish from later listings\n")
                 # Clients still know the retained names until they re-list. Tell
                 # them to refresh only surfaces that actually advertised this peer.
                 with self._route_lock:
@@ -2146,8 +2147,11 @@ class Router:
             self._answer_routed(idx, mid, self._dead_reason(idx), origin="peer_exit")
         if idx not in self._warned_exit:
             self._warned_exit.add(idx)
+            listing_effect = ("tools and prompts stay listed for recovery; "
+                              "resources vanish from later listings" if self._can_restart(idx)
+                              else "its surfaces vanish from later listings")
             sys.stderr.write(f"[terse-multiproxy] peer {self.peers[idx].name!r} exited; "
-                             "broadcasts no longer wait on this incarnation\n")
+                             f"broadcasts no longer wait on this incarnation; {listing_effect}\n")
         for seq in stalled:
             # One merge failing must not skip the rest (they would fall back to their
             # full timeout), nor escape into the reader thread's `finally`.
@@ -2507,13 +2511,11 @@ class Router:
         index of the peer that owns them, in config order. Pass 1 of the collision-only
         naming used for both tools and prompts.
 
-        A peer that errored, timed out, or replied with an unusable shape simply
-        contributes nothing. The routing table is exactly what this listing advertised
-        (see `_merge_tools_list`), so there is no "did it answer?" distinction to draw
-        here — a peer missing from a listing is missing from the client's tool list too.
-        `_silent_peers` draws that distinction alongside, for the error text only; keeping
-        it out of THIS function is the point, because the moment it reaches routing it is
-        the retention design terse#178 withdrew.
+        A peer that errored, timed out, or replied with an unusable shape
+        contributes nothing. Callers pass a merge-only view that also includes last
+        listed names for known-dead peers that can still restart (#610). Those names
+        are both advertised and routed; no names survive outside the listing view.
+        `_silent_peers` diagnoses the same view without affecting routing.
         """
         out: list[tuple[int, dict]] = []
         for i in range(len(self.peers)):
@@ -2536,16 +2538,17 @@ class Router:
         3's defect came from.* So they are four values here, distinguished at the one place
         that can still see the reply, and never collapsed to a boolean:
 
-          no reply   absent from `pb.parts` — the broadcast completed without it, which
-                     means `_timeout_broadcast` force-completed. Already on stderr.
+          no reply   absent from `pb.parts` — the peer timed out or exited without
+                     restartable retained names. Already reported on stderr.
           error      answered, with a JSON-RPC error. A live peer refusing the method is a
                      different operational problem from a dead one.
           empty      answered with a well-formed EMPTY list. Not a fault at all — a peer is
                      allowed to export nothing — so it is reported without a warning.
           malformed  answered with something that is not a list under `result[key]`.
 
-        This is diagnosis, not routing. `_collect_named` remains the only input to the
-        table, and a peer named here is genuinely absent from the client's tool list — the
+        Callers pass the same merge-only view as `_collect_named`: a dead peer's
+        retained names count as contributions while it can restart. This is diagnosis,
+        not routing. A peer named here is absent from the advertised named entries; the
         point is to say WHY, where today a `-32601` says only "unknown tool" and reads as
         "no such tool ever" for a tool whose peer is alive and merely was slow.
         """
