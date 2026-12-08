@@ -1775,7 +1775,10 @@ class Router:
         # Enqueued to the peer's own background sender (#5): never blocks this thread
         # on a peer's network round-trip, so one slow HTTP peer can't stall routing to
         # any OTHER peer — see _PeerSender's docstring.
-        self._senders[idx].send(line, origin, wire_context=wire_context)
+        if wire_context is None:
+            self._senders[idx].send(line, origin)
+        else:
+            self._senders[idx].send(line, origin, wire_context=wire_context)
 
     def _write_client(self, line: str, *, status: str = "synthesized",
                       origin: str = "router", translate: bool = True) -> None:
