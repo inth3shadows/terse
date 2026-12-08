@@ -1503,6 +1503,8 @@ class Router:
         why = self._restart_reason.get(idx, "exited before answering")
         if idx in self._restart_gave_up:
             why = f"gave up restarting after {RESTART_LIMIT} attempts in {RESTART_WINDOW:g}s; {why}"
+        elif self._can_restart(idx):
+            return f"{why}; the next routed call attempts peer recovery"
         return f"{why}; restarting the client recovers this peer"
 
     def _queue_restart(self, idx: int) -> None:
@@ -2128,8 +2130,7 @@ class Router:
         if idx not in self._warned_exit:
             self._warned_exit.add(idx)
             sys.stderr.write(f"[terse-multiproxy] peer {self.peers[idx].name!r} exited; "
-                             "broadcasts no longer wait on it (its tools, prompts and "
-                             "resources are missing from later listings)\n")
+                             "broadcasts no longer wait on this incarnation\n")
         for seq in stalled:
             # One merge failing must not skip the rest (they would fall back to their
             # full timeout), nor escape into the reader thread's `finally`.
