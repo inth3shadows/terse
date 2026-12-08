@@ -2712,14 +2712,14 @@ class Router:
             route[exposed] = (idx, bares[i])
         return entries, route, contested
 
-    def _retained_listing(self, pb: _PendingBroadcast, key: str,
-                          listed: dict[int, list]) -> _PendingBroadcast:
+    def _retained_listing(self, pb: _PendingBroadcast, key: str) -> _PendingBroadcast:
         """Include last advertised names for dead stdio peers in the merge only.
 
         Bare-name calls must still reach recovery. Live timeouts/errors/empty lists
         never retain names, and snapshots still require real, complete replies.
         """
         with self._route_lock:
+            listed = self._listed_tools if key == "tools" else self._listed_prompts
             retained = {i: {"result": {key: listed[i]}}
                         for i in pb.exited if i not in pb.parts and i in listed
                         and self._can_restart(i)}
@@ -2736,7 +2736,7 @@ class Router:
         `RETRIEVE_TOOL` is reserved unconditionally, not just when `has_drop` — a peer
         exporting that name must be qualified either way, since whether the router also
         advertises its own retrieve is a policy detail the client can't see."""
-        listing = self._retained_listing(pb, "tools", self._listed_tools)
+        listing = self._retained_listing(pb, "tools")
         with self._contested_lock:
             sticky = tuple(self._contested_tools)
         tools, table, contested = self._expose_names(
@@ -2856,7 +2856,7 @@ class Router:
         here is this surface's own contested-name ratchet — kept in a SEPARATE set from
         the tools one for the same reason: the two namespaces are disjoint, and a name
         contested among prompts must not force a same-named tool to qualify."""
-        listing = self._retained_listing(pb, "prompts", self._listed_prompts)
+        listing = self._retained_listing(pb, "prompts")
         with self._contested_lock:
             sticky = tuple(self._contested_prompts)
         prompts, table, contested = self._expose_names(
