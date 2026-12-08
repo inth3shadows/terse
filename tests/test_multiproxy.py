@@ -4022,3 +4022,31 @@ def test_610_review_q2_cold_prompt_notifications_are_advertised(kind, prompt_cap
     finally:
         router.close_senders()
         transport.close()
+
+
+def test_610_review_q5_repeated_failure_keeps_one_copy_and_the_exit_cause(monkeypatch):
+    import terse.multiproxy as mp
+
+    router, out = _review_dead_stdio_router()
+    cause = router._restart_reason[0]
+    failure = "process creation failed " + "x" * 60
+    monkeypatch.setattr(mp, "RESTART_BACKOFF", 0)
+    monkeypatch.setattr(router, "_queue_restart", router._restart_peer)
+
+    def fail_build(*args, **kwargs):
+        raise OSError(failure)
+
+    monkeypatch.setattr(mp, "build_transport", fail_build)
+    try:
+        for mid in range(10, 10 + mp.RESTART_LIMIT + 1):
+            router.route_client_line(json.dumps({"jsonrpc": "2.0", "id": mid,
+                "method": "tools/call", "params": {"name": "kb__lookup"}}))
+        for reply in _lines(out):
+            reason = reply["error"]["message"]
+            assert reason.count(failure) == 1
+            assert cause in reason
+        assert "gave up restarting" in _lines(out)[-1]["error"]["message"]
+    finally:
+        router.cancel_timers()
+        router.close_senders()
+        router.peers[0].transport.close()
