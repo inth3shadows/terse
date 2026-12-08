@@ -3984,3 +3984,41 @@ def test_610_review_q1_spawn_failures_back_off_and_exhaust_recovery(tmp_path, mo
         router.cancel_timers()
         router.close_senders()
         transport.close()
+
+
+@pytest.mark.parametrize("kind", ["stdio", "no_spec", "http", "mixed"])
+@pytest.mark.parametrize("prompt_cap", [None, {}, {"listChanged": False, "extra": True}])
+def test_610_review_q2_cold_prompt_notifications_are_advertised(kind, prompt_cap):
+    import terse.multiproxy as mp
+
+    router, _ = _review_dead_stdio_router()
+    transport = router.peers[0].transport
+    original_cap = dict(prompt_cap) if prompt_cap is not None else None
+    caps = {"tools": {}}
+    if prompt_cap is not None:
+        caps["prompts"] = prompt_cap
+    parts = {0: {"result": {"capabilities": caps}}}
+    if kind == "no_spec":
+        router.peers[0].spec = None
+    elif kind == "http":
+        router.peers[0].transport = _FakePeerTransport()
+    elif kind == "mixed":
+        # An unrelated stdio peer must not upgrade an HTTP peer's prompts.
+        router.peers.append(Peer("http", _FakePeerTransport(), Interceptor(PLAIN_POLICY)))
+        parts = {0: {"result": {"capabilities": {"tools": {}}}},
+                 1: {"result": {"capabilities": caps}}}
+    try:
+        result = router._merge_initialize(mp._PendingBroadcast(
+            "initialize", 1, 0, set(), parts=parts))
+        if kind == "stdio" and prompt_cap is not None:
+            assert result["capabilities"]["prompts"] == {**prompt_cap, "listChanged": True}
+            changelog = (pathlib.Path(__file__).parents[1] / "CHANGELOG.md").read_text()
+            assert "prompts.listChanged=true" in changelog
+        elif prompt_cap is None:
+            assert "prompts" not in result["capabilities"]
+        else:
+            assert result["capabilities"]["prompts"] == prompt_cap
+        assert prompt_cap == original_cap
+    finally:
+        router.close_senders()
+        transport.close()
