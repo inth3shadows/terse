@@ -14,6 +14,19 @@ fails that pull request until the section has moved.
 ## [Unreleased]
 
 ### Fixed
+- `scripts/bench/replay_sessions.py` prices the cache reads of Sonnet 5.5 and Fable 5.1 at their
+  own rates (0.05x and 0.025x of input). Neither had a price entry, so both were weighted at 0.1x.
+  In the 2026-12-21 replay this moves the total saving from 21.3% to 21.5% of MCP cost, and
+  October from 18.4% to 19.5%. Opus 5 and Opus 4.8 also have entries now, so their saving is
+  counted in the dollar figure.
+
+### Changed
+- README: the session replay is re-run to 2026-12-21 and split by month, with a dated list of the
+  Claude Code and price changes that affect what terse can save.
+
+## [0.52.2] - 2026-12-08
+
+### Fixed
 - The multi-peer proxy restarts an exited stdio peer on the next routed call (#610),
   replaying its handshake privately before forwarding the call. Restarts use exponential
   backoff and stop after three attempts within five minutes; restarting the client
