@@ -29,9 +29,10 @@ minified. What the model gets instead costs 181:
   **59.1%** fewer tokens, against −6.5% for TOON and 4.5% for compressmcp on the same
   corpus ([Benchmarks](#benchmarks-terse-vs-alternatives)).
 - **Measured on real sessions, priced at the billed rate.** A replay of the maintainer's
-  own Claude Code sessions: terse saves **22.6% of what the MCP results it handled would
-  have cost**, and 0.71% of the whole bill of the sessions that used it
-  ([What it is worth in real sessions](#what-it-is-worth-in-real-sessions)).
+  own Claude Code sessions, July to December 2026: terse saved **21.5% of what the MCP
+  results it handled would have cost**, and 0.62% of the whole bill of the sessions that
+  used it. The saving peaked in September and has fallen since, partly because Claude Code
+  changed ([What it is worth in real sessions](#what-it-is-worth-in-real-sessions)).
 - **Selective.** It works per tool and passes through anything it can't shrink, so a
   result's body never grows. The one-time format primer (and its typed wrapper, #463) and
   fetch-backs of dropped values are extra costs; in the replay below they shrink the saving
@@ -48,62 +49,93 @@ first, cache read after, write again on a cache rebuild, nothing after compactio
 charges every `terse.retrieve` fetch-back to terse. No model calls; it reads the ledger and
 the transcripts already on disk.
 
-Run on 2026-11-17 over transcripts from 2026-07-12 to 2026-11-17: 7,819 not under `/tmp`, 818
-of them with a terse result. Test servers (the fake `a`/`b`/`c` echo servers, `demo`, `probe`,
-`python*`, and router handshake and test configs) were removed from a copy of the ledger first,
-and transcripts under `/tmp` (the test harness: 14 with a terse result) are left out of the
-summary; see #577. Some scripted `claude -p` probes run elsewhere are still in it (35 sessions
-with a terse result: the transcripts whose `entrypoint` is `sdk-cli`); without them the
-1-5-call band is +10.6%. The join rate, 96.5% of the results terse changed, is measured over
-all transcripts.
+Run on 2026-12-21 over transcripts from 2026-07-12 to 2026-12-21: 10,443 not under `/tmp`, 959
+of them with a terse result. Test servers were removed from a copy of the ledger first, and
+transcripts under `/tmp` (the test harness: 14 with a terse result) are left out; see #577. Some
+scripted `claude -p` probes are still in it (35 sessions with a terse result); without them the
+1-5-call band is +10.7%. 95.5% of the results terse changed could be joined to a transcript.
 
 | measure | value |
 |---|--:|
-| saved, share of what the joined MCP results would have cost | **22.6%** of 129.1M input-equivalent tokens, after fetch-backs (25.6% before) |
-| share of the whole bill, sessions that used terse | 0.71% (Opus 5.5 0.61%, Sonnet 5 0.98%, Opus 5 0.73%) |
-| share of the whole bill, every real-work session scanned | 0.39% |
+| saved, share of what the joined MCP results would have cost | **21.5%** of 142.3M input-equivalent tokens, after fetch-backs (24.3% before) |
+| share of the whole bill, sessions that used terse | 0.62% (Opus 5.5 0.45%, Sonnet 5 0.98%, Opus 5 0.73%) |
+| share of the whole bill, every real-work session scanned | 0.33% |
 | share of the saving before fetch-backs that came from `secret.list_credentials` + `codegraph_explore` | 94% |
-| sessions over 100 calls | +23.2% of their MCP cost |
-| sessions of 1-5 calls | +5.8% (an earlier −15.5% came from the 16 test-harness sessions; [#577](https://github.com/inth3shadows/terse/issues/577)) |
-| fetch-backs of dropped code blocks | 3.9M, about a third of what that rule saved; since `keep_first` and `retract_after` went live (2026-09-26, #252), sessions over 100 calls fetched back 3 times (3 sessions), 2% of the rule's saving there |
-| the model repeated the same call within 3 calls (a possible sign it could not use the result): changed vs unchanged results | 0.09% vs 2.69% |
-| the session format primer, reported apart from the tool that carried it | -1.63% of MCP cost, priced on 218 results (inside the 22.6%); 219 carried it, 123,582 tokens |
+| sessions over 100 calls | +22.0% of their MCP cost |
+| sessions of 1-5 calls | +5.9% |
+| fetch-backs of dropped code blocks | 4.0M, against 14.1M saved on `codegraph_explore` |
+| the model repeated the same call within 3 calls (a possible sign it could not use the result): changed vs unchanged results | 0.07% vs 2.55% |
+| the session format primer | -1.8% of MCP cost (inside the 21.5%), 281 results carried it |
 
-What changed since the 2026-11-04 run: sessions that started before it reproduce it (23.3% of
-their MCP cost, 0.77% of the bill), so the lower totals come from the sessions since, about
-1,500, roughly 100 of them with a terse result, which save 12-13% of their MCP cost (the range
-is where the 4 November cutoff falls). One tool's results got smaller, and the session primer
-moved onto another; how much of the drop each explains, against the newer sessions' different
-mix of tools, is not separated. `secret.list_credentials` got smaller upstream: its server has
-returned a brief list by default since 2026-10-07, and terse's mean saving per priced result
-fell from 5,612 tokens (cl100k) before that date to 111 since 4 November (129 and 24 results).
-`kb.read.search` did not get worse: it now carries the session primer more often than any other
-tool, since terse stopped attaching the primer to results Claude Code saves to a file (#495,
-#497, 2026-10-06), and 116 of the 219 primers in the replay rode on it. With the primer counted
-against it, `kb.read.search` comes out at -5.4% of its cost; on its own results, terse saves
-4.7% (#593). `codegraph_explore` is not a cause: since `keep_first` and `retract_after` went
-live (2026-09-26, #252) terse drops fewer of its code blocks, so it saves 34-45% of their cost
-before fetch-backs where it saved 78%, but fetch-backs fell from 54% of that saving to under
-4%, and the net saving is about the same (36% before, 34-44% since). MCP results through terse
-were 0.9% of what the newer sessions cost, against 1.8% before.
+### By month
+
+By the month a session started. The interval is 95%, from resampling sessions.
+
+| sessions started | sessions with terse | MCP result cost saved | 95% interval | share of their bill |
+|---|--:|--:|--:|--:|
+| July (from the 12th) | 107 | 9.2% | 6.2 to 12.4 | 0.16% |
+| August | 267 | 22.8% | 18.7 to 27.4 | 0.77% |
+| September | 185 | 28.9% | 25.3 to 32.9 | 1.26% |
+| October | 145 | 19.5% | 14.4 to 24.6 | 0.56% |
+| November | 148 | 10.0% | 6.2 to 13.8 | 0.19% |
+| December (to the 21st) | 107 | 11.2% | 7.0 to 16.1 | 0.18% |
+
+Two changes outside Claude Code line up with the fall after September. How much each one
+explains is not separated.
+
+- **The largest result got smaller at its source.** `secret.list_credentials` has returned a
+  brief list by default since 2026-10-07. terse saved 62% of its cost before that date and 7%
+  from 4 November to 3 December.
+- **The format primer weighs more.** It cost 0.6% of MCP cost in sessions up to 6 October and
+  5.0% after. It rides mostly on small `kb.read.search` results now (#593).
+
+**Code blocks are no longer dropped here.** On 2026-12-17 the maintainer turned off the opt-in
+rule that removed source code from `codegraph_explore` answers. Over 30 days on two machines the
+model fetched code back in 23 of 218 cut answers, but opened a removed file by hand in 43% of
+them on one machine and 61% on the other. A separate test found no loss of accuracy from the
+rule.
+
+**Since 17 December terse has saved nothing in this setup: -0.4%, over 15 sessions, none with a
+code search.** That is an early reading.
+
+### When Claude changed
+
+terse sits between the client and its servers, so a Claude Code release or a price change can
+move its saving with no change in terse. Dates are the npm release dates; "measured" is on the
+maintainer's sessions.
+
+| date | what changed | what it means for terse |
+|---|---|---|
+| 2026-01-08, 2.1.2 | Large tool results are saved to a file instead of cut short | The model sees a path and a preview, so terse saves nothing on them |
+| 2026-02-23, 2.1.51 | The limit for that drops from 100,000 to 50,000 characters | More results are out of reach (75 in this replay). terse kept adding its primer to them until 0.44.2 (2026-10-06, #496) |
+| by 2026-07-22, 2.1.218 | Measured: when a result has both a text block and a typed field (`structuredContent`), the model gets only the typed field | Compressing the text block saves nothing there. terse has to compress the typed field, or save nothing |
+| 2026-09-23, first session on Opus 5.5 | Its cache reads cost 0.05x the input price, where Opus 5's cost 0.1x. Sonnet 5.5 is also 0.05x, Fable 5.1 is 0.025x | On Opus 5.5 the saving is worth 39% less than at 0.1x. The percentage barely moves, because the cost of the results falls too |
+| 2026-10-06, 2.1.292 | Local MCP servers are offered protocol 2026-07-28 by default | terse kept Claude Code on the older protocol until 0.52.0 (2026-12-03) |
+| 2026-10-14, 2.1.299 | A conversation over 200K tokens left idle for about 54 minutes is compacted (2.1.314, 2026-10-30, widened this) | A compacted result is not re-read, so its saving stops there. Compactions rose from 4 in August to 153 in December, but the maintainer also turned on auto-compact (27 October) and set a 400K window (1 December), so the client's part is not separated |
+| 2026-12-03, terse 0.52.0 with 2.1.335 | On protocol 2026-07-28, Claude Code checks the typed field against the tool's schema | Compressing that field made the call fail (#605), so 0.52.1 stopped the same day. **By default terse now saves nothing on a result with a typed field.** The `kb` tools went from 3.5% saved (7 October to 2 December, primer left out) to -0.5% (sessions from 4 December) |
+| 2026-12-11, 2.1.346 | Results of background MCP tools over 50,000 characters are saved to a file too | Same as above; not measured |
+
+So with a current Claude Code, terse by default can only help on a result that has no typed
+field, is under 50,000 characters, and is repetitive JSON.
 
 Why it is smaller than 59.1%:
 
 - **Cache pricing.** 96.9% of input tokens in the maintainer's sessions are cache reads,
-  billed at a tenth of input price (measured 2026-09-22, 1,093 sessions). A removed token is
-  mostly one that would have been re-read cheaply.
+  billed at a tenth of input price when measured (2026-09-22, 1,093 sessions) and at a
+  twentieth on Opus 5.5 and Sonnet 5.5. A removed token is mostly one that would have been
+  re-read cheaply.
 - **MCP results are a small share of a session.** The MCP results that went through terse
-  were about 1.7% of what all scanned sessions cost. In the 2026-10-07 shell replay (6,776
+  were about 1.5% of what all scanned sessions cost. In the 2026-10-07 shell replay (6,776
   transcripts), shell output was 16.1% and file reads 7.1% of the whole bill, and no MCP
   proxy sees either.
 - **The client already moves big results out.** Claude Code saves an MCP result over
   25,000 tokens (by default) or 50,000 characters to a file, showing the model a path and a
   preview; it also compacts long sessions. A result it saves to a file
-  saves nothing through terse (72 in this replay), and terse keeps its primer out of it
+  saves nothing through terse (75 in this replay), and terse keeps its primer out of it
   (#496).
 
-So the value is narrow: a few large, repetitive results re-read across long sessions, with a
-lossless guarantee, and a replay that prices any change to what the agent reads.
+So the value is narrow: a few large, repetitive results without a typed field, re-read across
+long sessions, with a lossless guarantee, and a replay that prices any change to what the agent reads.
 
 ## Design: What Carries The Savings
 
@@ -121,9 +153,10 @@ on uniform arrays but **falls back to dropping rows** on larger/irregular record
 recoverable only via a `retrieve` round-trip against a cache that expires (verified,
 v0.34.0; default 30-min TTL); Anthropic/OpenAI context-editing **drops** old tool results
 server-side. terse never silently mutates what the model sees — and "lossless" is the
-category, not the token count. In the session replay the one lossy rule, code blocks
-dropped from `codegraph_explore` behind a fetch handle, nets about a quarter of the saving
-after fetch-backs; this codec carries the rest, most of it on the credentials list. Its one honest caveat: the
+category, not the token count. In the session replay `codegraph_explore` nets about a third
+of the saving after fetch-backs, most of it from the one lossy rule, code blocks dropped behind
+a fetch handle (opt-in, and off in the maintainer's setup since 2026-12-17); this codec carries
+the rest, most of it on the credentials list. Its one honest caveat: the
 tabularization primitive is public (formats like [TOON](https://toonformat.dev/) publish
 it standalone, MIT-licensed, ~40% on flat arrays), so a motivated competitor could clone
 the codec in a weekend.
@@ -480,8 +513,8 @@ worth carrying.)*
 
 **And a token saved is not a dollar saved.** Measured over 1,093 of this author's own
 sessions (2026-09-22, 30-day window), 96.9% of raw input tokens are **cache reads**,
-billed at a tenth of input price — so a raw-token basis overstates input cost by
-**7.47x**. terse shrinks the prefix that gets re-read every turn and delays the context
+billed at a tenth of input price (a twentieth on Opus 5.5 and Sonnet 5.5) — so a raw-token
+basis overstated input cost by **7.47x** on that window. terse shrinks the prefix that gets re-read every turn and delays the context
 window filling up; it does not cut the invoice by the codec percentage. Full derivation in
 [BENCHMARKS.md](BENCHMARKS.md) → Methodology & honesty notes.
 

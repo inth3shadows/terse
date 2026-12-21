@@ -251,6 +251,16 @@ MODEL_USD_PER_MTOK = {
                          "cache_write_5m": 2.50, "cache_write_1h": 4.00},
     "claude-opus-5-5": {"input": 4.00, "output": 20.00, "cache_read": 0.20,
                          "cache_write_5m": 5.00, "cache_write_1h": 8.00},
+    # Added 2026-12-21 from Anthropic's pricing page. Without an entry a model's cache
+    # reads are weighted at 0.1x of input, which is wrong for these two (0.05x and 0.025x).
+    "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_read": 0.10,
+                           "cache_write_5m": 2.50, "cache_write_1h": 4.00},
+    "claude-fable-5-1": {"input": 10.00, "output": 50.00, "cache_read": 0.25,
+                          "cache_write_5m": 12.50, "cache_write_1h": 20.00},
+    "claude-opus-5": {"input": 5.00, "output": 25.00, "cache_read": 0.50,
+                       "cache_write_5m": 6.25, "cache_write_1h": 10.00},
+    "claude-opus-4-8": {"input": 5.00, "output": 25.00, "cache_read": 0.50,
+                         "cache_write_5m": 6.25, "cache_write_1h": 10.00},
 }
 
 

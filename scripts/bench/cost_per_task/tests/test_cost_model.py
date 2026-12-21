@@ -156,6 +156,16 @@ def test_estimate_usd_cost_normalizes_dated_model_id_to_family():
     assert dated == bare == 2.00
 
 
+def test_cache_read_weight_follows_each_models_own_price():
+    # Without an entry a model falls back to 0.1x, which overstated the cache reads of
+    # Sonnet 5.5 and Fable 5.1 in the session replay until 2026-12-21.
+    class NoFallback:
+        W_CACHE_READ = None
+    for model, weight in {"claude-sonnet-5-5": 0.05, "claude-fable-5-1": 0.025,
+                          "claude-opus-5-5": 0.05, "claude-opus-5": 0.1}.items():
+        assert abs(cm._cache_read_weight(model, NoFallback) - weight) < 1e-12, model
+
+
 def test_normalize_model_family_strips_date_suffix():
     assert cm.normalize_model_family("claude-haiku-4-5-20251001") == "claude-haiku-4-5"
     assert cm.normalize_model_family("claude-opus-5-5-20260101") == "claude-opus-5-5"
